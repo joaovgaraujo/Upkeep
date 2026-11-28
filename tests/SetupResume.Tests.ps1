@@ -163,3 +163,51 @@ exit $LASTEXITCODE
         $calls | Should -Match '--version'
     }
 }
+
+Describe 'App install exit codes, with fake package managers' {
+    BeforeAll {
+        # $Winget / $Choco: exit codes for successive install calls.
+        function Invoke-FakeInstall([string]$Name, [string[]]$Winget, [string[]]$Choco) {
+            $case = Join-Path $TestDrive $Name
+            New-Item -ItemType Directory -Path "$case\bin" -Force | Out-Null
+            (Get-Content "$repo\Install-Apps.ps1" -Raw).Replace('if (-not (Test-IsAdmin)) {', 'if ($false) {').Replace('} elseif (-not (Test-IsAdmin)) {', '} elseif ($false) {') |
+                Set-Content "$case\Install-Apps.ps1" -Encoding UTF8
+            Set-Content "$case\apps.json" '{"demo":{"content":"Demo","winget":"Demo.Demo","choco":"demo"}}'
+            foreach ($tool in @(@('winget', $Winget), @('choco', $Choco))) {
+                $codes = $tool[1]; $n = $tool[0]
+                $lines = @('@echo off', 'if "%1"=="list" exit 1', "echo call>>`"%~dp0$n.calls`"", "for /f %%c in ('find /c `"call`" ^< `"%~dp0$n.calls`"') do set N=%%c")
+                for ($i = 0; $i -lt $codes.Count; $i++) { $lines += "if %N%==$($i + 1) exit $($codes[$i])" }
+                Set-Content "$case\bin\$n.cmd" ($lines + 'exit 99') -Encoding ASCII
+            }
+            $saved = $env:Path, $env:LOCALAPPDATA
+            try {
+                $env:Path = "$case\bin;$env:SystemRoot\System32;$env:SystemRoot"
+                $env:LOCALAPPDATA = $case
+                & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$case\Install-Apps.ps1" -Apps demo -NoRebootPrompt -ResultFile "$case\result.json" | Out-Null
+                $exit = $LASTEXITCODE
+            } finally { $env:Path = $saved[0]; $env:LOCALAPPDATA = $saved[1] }
+            $row = @(Get-Content "$case\result.json" -Raw | ConvertFrom-Json)[0]
+            [pscustomobject]@{ Exit = $exit; Row = $row; Winget = @(Get-Content "$case\bin\winget.calls" -EA 0).Count; Choco = @(Get-Content "$case\bin\choco.calls" -EA 0).Count }
+        }
+    }
+    It 'retries winget once when it cannot read the installed apps' {
+        $r = Invoke-FakeInstall 'retry' @('-2147020496','0') @('0')
+        $r.Row.Status | Should -Be 'Installed'
+        $r.Winget | Should -Be 2
+        $r.Choco | Should -Be 0
+        $r.Exit | Should -Be 0
+    }
+    It 'queues the app for after the restart when Chocolatey stops with <Code>' -ForEach @(@{ Code = '350' }, @{ Code = '1604' }) {
+        $r = Invoke-FakeInstall "pending$Code" @('-2147020496','-2147020496') @($Code)
+        $r.Winget | Should -Be 2
+        $r.Row.Status | Should -Be 'Deferred'
+        $r.Exit | Should -Be 0
+        @(Get-RebootApps @($r.Row)) | Should -Be 'demo'
+    }
+    It 'still reports other failures as failed' {
+        $r = Invoke-FakeInstall 'fails' @('1') @('1')
+        $r.Row.Status | Should -Be 'Failed'
+        $r.Winget | Should -Be 1
+        $r.Exit | Should -Be 1
+    }
+}

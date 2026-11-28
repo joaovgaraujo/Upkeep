@@ -496,6 +496,14 @@ foreach ($slug in $orderedSlugs) {
         $exitCode = Install-WithWinget -WingetId $wingetId
         $installedVia = 'winget'
 
+        # 0x80071130 "Fast Cache data not found": winget failed to read the
+        # list of installed apps, before downloading anything. Try once more.
+        if ($exitCode -eq -2147020496) {
+            Write-Output "  winget could not read the installed apps (0x80071130) -- trying again."
+            Start-Sleep -Seconds 5
+            $exitCode = Install-WithWinget -WingetId $wingetId
+        }
+
         # Automatic fallback: a winget install can fail for reasons that have
         # nothing to do with the app being unavailable -- a bad/renamed
         # manifest, an "install technology is different" refusal, a publisher
@@ -511,6 +519,15 @@ foreach ($slug in $orderedSlugs) {
     }
 
     if ($exitCode -notin @(0,3010,1641) -and ($restartSensitiveIds | Where-Object { $wingetId -like $_ }) -and (Test-PendingReboot)) {
+        $results.Add([pscustomobject]@{ Slug=$slug; Name=$displayName; Status='Deferred'; ExitCode=$exitCode; RebootRequired=$true })
+        $restartNeeded = $true
+        continue
+    }
+    # Chocolatey refuses with 350 while a restart is pending, and stops with
+    # 1604 when one became pending midway (--exit-when-reboot-detected).
+    # Neither is a failed install: continue with this app after the restart.
+    if ($installedVia -like 'choco*' -and $exitCode -in @(350,1604)) {
+        Write-Output "  Windows has a restart pending (Chocolatey exit code $exitCode) -- waiting for the restart."
         $results.Add([pscustomobject]@{ Slug=$slug; Name=$displayName; Status='Deferred'; ExitCode=$exitCode; RebootRequired=$true })
         $restartNeeded = $true
         continue
