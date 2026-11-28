@@ -131,7 +131,11 @@ function Disable-SmartAppControl {
         # Asks Code Integrity to reload its policies now instead of at boot.
         # "No restart needed" is decided by what Defender reports next, not
         # by this exit code.
-        & $CiTool --refresh 2>&1 | Out-Null
+        # -json: without it CiTool ends with "Press Enter to Continue", and
+        # with its output hidden setup sat there for 13 minutes (VM,
+        # 2026-11-28). The piped empty line answers the prompt if an older
+        # CiTool still asks.
+        '' | & $CiTool --refresh -json 2>&1 | Out-Null
     }
     $enforced = & $GetEnforced
     $note = 'Recent Windows 11 builds can turn it back on in Windows Security > App & browser control; older builds only after a reset or reinstall.'

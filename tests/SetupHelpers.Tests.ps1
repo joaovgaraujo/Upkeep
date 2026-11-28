@@ -105,6 +105,16 @@ Describe 'Smart App Control' {
         (Get-Content "$reports\smart-app-control-before.json" -Raw | ConvertFrom-Json).Before | Should -Be 'On'
     }
 
+    It 'runs CiTool so that it never waits for a key' {
+        # The real one prints "Press Enter to Continue" unless -json is given.
+        New-ItemProperty -Path $key -Name VerifiedAndReputablePolicyState -Value 1 -PropertyType DWord | Out-Null
+        $fake = Join-Path $TestDrive 'CiTool.cmd'
+        Set-Content $fake "@echo off`r`n>`"%~dp0citool-args.txt`" echo %*" -Encoding ASCII
+        $r = Disable-SmartAppControl -ReportDir $reports -PolicyKey $key -CiTool $fake -GetEnforced { 'Off' }
+        $r.Status | Should -Be 'OK'
+        (Get-Content "$TestDrive\citool-args.txt" -Raw).Trim() | Should -Be '--refresh -json'
+    }
+
     It 'asks for a restart when Windows still enforces it' {
         New-ItemProperty -Path $key -Name VerifiedAndReputablePolicyState -Value 2 -PropertyType DWord | Out-Null
         $r = Disable-SmartAppControl -ReportDir $reports -PolicyKey $key -CiTool $noCiTool -GetEnforced { 'On' }
