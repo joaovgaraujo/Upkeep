@@ -19,7 +19,7 @@ BeforeAll {
         param([string]$Path, [string]$Pattern, [int]$TimeoutSec = 20)
         $deadline = (Get-Date).AddSeconds($TimeoutSec)
         while ((Get-Date) -lt $deadline) {
-            if ((Test-Path $Path) -and ((Get-Content $Path -Raw) -match $Pattern)) { return $true }
+            if ((Test-Path $Path) -and ((Get-Content $Path -Raw -ErrorAction SilentlyContinue) -match $Pattern)) { return $true }
             Start-Sleep -Milliseconds 100
         }
         $false

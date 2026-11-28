@@ -167,7 +167,11 @@ Describe 'New PC update phase' {
         $case = Join-Path $TestDrive ([guid]::NewGuid().ToString())
         New-Item -ItemType Directory -Path $case | Out-Null
         $wrapper = '$env:LOCALAPPDATA = "' + $case + '"; & "' + $repo + '\Setup-NewPC.ps1" -DryRun -SkipRestorePoint -SkipTweaks -SkipDrivers -SkipApps -NoToggles; exit $LASTEXITCODE'
-        $output = & $ps51 -NoProfile -ExecutionPolicy Bypass -Command $wrapper 2>&1 | Out-String
+        Set-Content "$case\run.ps1" $wrapper
+        $output = & $ps51 -NoProfile -ExecutionPolicy Bypass -File "$case\run.ps1" | Out-String
+        $LASTEXITCODE | Should -Be 0
+        # Proves the run used the test folder, not the real profile.
+        Test-Path "$case\Upkeep\Reports" | Should -BeTrue
         $output | Should -Match 'Update everything\s+DryRun'
         $output | Should -Not -Match '\[update\] Updating everything'
     }
