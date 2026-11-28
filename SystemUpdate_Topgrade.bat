@@ -48,7 +48,7 @@ if %errorLevel% neq 0 (
         echo Elevation was declined or failed. This script requires administrator
         echo rights to update system packages. Nothing was changed.
         if "%INTERACTIVE%"=="1" pause
-        exit /b 1
+        (set "ABORT_RC=1" & goto :abort_exit)
     )
     exit /b
 )
@@ -69,14 +69,14 @@ rem    runs again there (:relay at the end of this file), its output printed
 rem    here and its exit code returned.
 if defined SSH_CONNECTION if not "%UPKEEP_IN_DESKTOP%"=="1" (
     call :relay
-    exit /b !RELAY_RC!
+    (set "ABORT_RC=!RELAY_RC!" & goto :abort_exit)
 )
 
 rem -- Single-instance guard: recover dead owners immediately ----------------
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0steps\Manage-EngineLock.ps1" -Action Acquire
 if errorlevel 1 (
     if "%INTERACTIVE%"=="1" pause
-    exit /b 1
+    (set "ABORT_RC=1" & goto :abort_exit)
 )
 
 rem Selected app runs deliberately bypass other update providers.
@@ -84,7 +84,7 @@ if "%UPKEEP_SELECTED_ONLY%"=="1" (
     powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0steps\Update-SelectedApps.ps1"
     set "SELECTED_RC=!errorLevel!"
     powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0steps\Manage-EngineLock.ps1" -Action Release
-    exit /b !SELECTED_RC!
+    (set "ABORT_RC=!SELECTED_RC!" & goto :abort_exit)
 )
 
 echo.
@@ -148,25 +148,40 @@ rem    "C h e c k i n g   f o r   u p d a t e s". WSL_UTF8 makes it emit UTF-8.
 set "WSL_UTF8=1"
 
 rem -- Ensure topgrade is installed -----------------------------------------
+rem    topgrade only covers language tools and extensions, so a missing or
+rem    broken topgrade skips the topgrade step (TG_OK=0) and the rest of the
+rem    run goes on. Without administrator rights winget cannot install its
+rem    dependency, the Visual C++ runtime (machine-wide installer only):
+rem    on a fresh PC the user-scope install failed, and with
+rem    --skip-dependencies topgrade.exe would not start (0xC0000135, missing
+rem    DLL). That aborted the whole no-admin run after 15 s with nothing
+rem    updated (fresh VM, 2026-11-28).
+set "TG_OK=1"
 set "WG_SCOPE="
-if "%USER_MODE%"=="1" set "WG_SCOPE=--scope user"
+if "%USER_MODE%"=="1" set "WG_SCOPE=--scope user --skip-dependencies"
 where topgrade >nul 2>&1
 if %errorLevel% neq 0 (
     echo [setup] topgrade not found, installing via winget...
     winget install --id=topgrade-rs.topgrade -e --accept-source-agreements --accept-package-agreements --silent %WG_SCOPE%
-    if !errorLevel! neq 0 (
-        echo [setup] winget install failed, trying chocolatey...
+    if !errorLevel! neq 0 if "%USER_MODE%"=="0" (
         where choco >nul 2>&1
-        if !errorLevel! neq 0 (
-            echo [error] Neither winget nor choco available. Install topgrade manually.
-            powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0steps\Manage-EngineLock.ps1" -Action Release
-            if "%INTERACTIVE%"=="1" pause
-            exit /b 1
+        if !errorLevel! equ 0 (
+            echo [setup] winget could not install topgrade, trying Chocolatey...
+            choco install topgrade -y --no-progress
         )
-        choco install topgrade -y --no-progress
     )
     rem refresh PATH so topgrade is callable in this session
     for /f "delims=" %%P in ('powershell -NoProfile -Command "[Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')"') do set "PATH=%%P"
+)
+topgrade --version >nul 2>&1
+if %errorLevel% neq 0 set "TG_OK=0"
+if "%TG_OK%"=="0" (
+    set "UPKEEP_NO_TOPGRADE=1"
+    if "%USER_MODE%"=="1" (
+        echo [warn] topgrade can't run: it needs the Microsoft Visual C++ runtime, which only an administrator can install. Language tools and extensions are skipped; everything else still updates.
+    ) else (
+        echo [warn] topgrade could not be installed or does not start. Language tools and extensions are skipped; everything else still updates.
+    )
 )
 
 rem -- Ensure PSWindowsUpdate is installed (topgrade uses it) ----------------
@@ -236,7 +251,7 @@ if not "%DASHBOARD_SKIP_APPS%"=="1" (
     if errorlevel 1 (
         echo [error] Could not enforce reboot safety. Updates stopped.
         powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0steps\Manage-EngineLock.ps1" -Action Release
-        exit /b 1
+        (set "ABORT_RC=1" & goto :abort_exit)
     )
 )
 
@@ -412,7 +427,7 @@ rem    only after topgrade exits - up to TOPGRADE_TIMEOUT_MIN silent minutes,
 rem    lost entirely if the run was stopped. It exits with topgrade's own
 rem    status (1 on timeout), so RC below reflects topgrade, not the wrapper.
 set "TOPGRADE_TIMEOUT_MIN=45"
-if not "%DASHBOARD_SKIP_APPS%"=="1" if not "%DASHBOARD_SKIP_OTHER_APPS%"=="1" (
+if "%TG_OK%"=="1" if not "%DASHBOARD_SKIP_APPS%"=="1" if not "%DASHBOARD_SKIP_OTHER_APPS%"=="1" (
 echo.
 echo [topgrade] Running topgrade ^(limit %TOPGRADE_TIMEOUT_MIN% min^)...
 rem Git for Windows' installer aborts (exit 1) while anything from its folder
@@ -429,6 +444,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0steps\Invoke-Topgrade.
 )
 
 if not "%DASHBOARD_SKIP_APPS%"=="1" (set "RC=!errorLevel!") else (set "RC=0")
+if "%TG_OK%"=="0" set "RC=0"
 rem A failed quick step (run alongside winget) still shows in the topgrade row.
 set "TG_QUICK_RC=0"
 if exist "%TGDIR%\topgrade-quick-exit.txt" set /p TG_QUICK_RC=<"%TGDIR%\topgrade-quick-exit.txt"
@@ -537,6 +553,7 @@ if "%DASHBOARD_SKIP_APPS%"=="1" (
     if !RC! equ 0 (set "TOPGRADE_STATUS=ok") else (set "TOPGRADE_STATUS=error - see log, exit !RC!")
 )
 if "%DASHBOARD_SKIP_OTHER_APPS%"=="1" set "TOPGRADE_STATUS=skipped"
+if "%TG_OK%"=="0" if not "%DASHBOARD_SKIP_APPS%"=="1" if not "%DASHBOARD_SKIP_OTHER_APPS%"=="1" set "TOPGRADE_STATUS=skipped - topgrade unavailable, see [warn] above"
 
 rem -- NVIDIA driver: check only, never install ------------------------------
 rem    Nothing else here updates the GPU driver. steps\Check-NvidiaDriver.ps1
@@ -678,6 +695,13 @@ for %%S in ("%WINGET_STATUS%" "%TOPGRADE_STATUS%" "%WU_STATUS%" "%FU_STATUS%" "%
     for /f "tokens=1" %%E in ("%%~S") do if /i "%%E"=="error" set "FINAL_RC=1"
 )
 exit /b %FINAL_RC%
+
+rem -- Early exits ----------------------------------------------------------
+rem    "cmd /c engine.bat" returns 0 for an exit /b 1 made inside nested
+rem    parenthesized blocks, so an aborted run looked successful (fresh VM,
+rem    2026-11-28). Blocks set ABORT_RC and jump here, outside any block.
+:abort_exit
+exit /b %ABORT_RC%
 
 rem ============================================================
 rem  README - notes for future you

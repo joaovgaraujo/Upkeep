@@ -139,7 +139,14 @@ try {
     $resolved = [IO.Path]::GetFullPath($scratch)
     $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\') + '\'
     if ($resolved.StartsWith($tempRoot, [StringComparison]::OrdinalIgnoreCase)) {
-        Remove-Item -LiteralPath $resolved -Recurse -Force
+        # Never let cleanup decide the results: a child still holding STORE.err
+        # made this throw before the result file was written, so every client
+        # was reported as "error" after a good run (fresh VM, 2026-11-28).
+        for ($i = 0; $i -lt 5; $i++) {
+            Remove-Item -LiteralPath $resolved -Recurse -Force -ErrorAction SilentlyContinue
+            if (-not (Test-Path -LiteralPath $resolved)) { break }
+            Start-Sleep -Milliseconds 200
+        }
     }
 }
 $results.GetEnumerator() | ForEach-Object { "$($_.Key)_STATUS=$($_.Value)" } |

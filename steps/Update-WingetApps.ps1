@@ -769,7 +769,8 @@ function Start-QuickTopgrade {
     # these steps never ran alongside winget from the dashboard (1.8.9 to 1.9.7).
     # A tool deselected in the review is not updated by winget either.
     if ($RetryFailed -or $env:DASHBOARD_SKIP_OTHER_APPS -eq '1' -or $env:UPKEEP_WINGET_SERIAL -eq '1') { return }
-    if (-not (Get-Command topgrade -ErrorAction SilentlyContinue)) { return }
+    # UPKEEP_NO_TOPGRADE: the engine found topgrade missing or unable to start.
+    if ($env:UPKEEP_NO_TOPGRADE -eq '1' -or -not (Get-Command topgrade -ErrorAction SilentlyContinue)) { return }
     $steps = @($script:quickSteps.Keys | Where-Object {
             $pattern = $script:quickSteps[$_]
             -not @($PendingIds | Where-Object { $_ -match $pattern }).Count

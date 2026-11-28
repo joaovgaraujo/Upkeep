@@ -2581,10 +2581,11 @@ impl DashboardApp {
             }));
             if !compact {
                 ui.label(
-                    egui::RichText::new(if pt {
-                        "Apps, Windows, Store, Steam e ferramentas de desenvolvimento numa execução. Você revisa a lista antes de qualquer instalação."
-                    } else {
-                        "Apps, Windows, the Store, Steam and developer tools in one run. You review the list before anything installs."
+                    egui::RichText::new(match (pt, crate::USER_MODE) {
+                        (true, false) => "Apps, Windows, Store, Steam e ferramentas de desenvolvimento numa execução. Você revisa a lista antes de qualquer instalação.",
+                        (false, false) => "Apps, Windows, the Store, Steam and developer tools in one run. You review the list before anything installs.",
+                        (true, true) => "Seus apps, Store, Steam e ferramentas de desenvolvimento numa execução. Você revisa a lista antes de qualquer instalação.",
+                        (false, true) => "Your apps, the Store, Steam and developer tools in one run. You review the list before anything installs.",
                     })
                     .color(theme::subtle_text()),
                 );
@@ -2684,10 +2685,11 @@ impl DashboardApp {
                                 egui::vec2((ui.available_width() - button_w).max(240.0), 0.0),
                                 egui::Layout::top_down(egui::Align::Min),
                                 |ui| {
-                                    ui.label(theme::section_title(if pt {
-                                        "Tudo incluído por padrão"
-                                    } else {
-                                        "Everything is included by default"
+                                    ui.label(theme::section_title(match (pt, crate::USER_MODE) {
+                                        (true, false) => "Tudo incluído por padrão",
+                                        (false, false) => "Everything is included by default",
+                                        (true, true) => "Tudo o que sua conta pode atualizar",
+                                        (false, true) => "Everything your account can update",
                                     }));
                                     ui.label(
                                         egui::RichText::new(if pt {
