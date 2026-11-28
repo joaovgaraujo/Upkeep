@@ -989,13 +989,19 @@ if ($SkipUpdate) {
         Write-Output "[update] Updating everything (apps, Windows, Store, Steam, developer tools)..."
         # DASHBOARD_RUN=1: no prompts or closing countdown, as from the GUI.
         $env:DASHBOARD_RUN = '1'
+        # The engine switches the console to UTF-8 (chcp 65001); its piped
+        # output must be decoded the same way, or topgrade's box-drawing
+        # lines show up garbled (fresh VM, 2026-11-28).
+        $oldEncoding = [Console]::OutputEncoding
         try {
+            [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
             & cmd.exe /c "`"$engine`"" 2>&1 | ForEach-Object { Write-Output "$_" }
             $updateExit = $LASTEXITCODE
         } catch {
             Write-Warning $_
             $updateExit = 1
         } finally {
+            try { [Console]::OutputEncoding = $oldEncoding } catch {}
             Remove-Item Env:DASHBOARD_RUN -ErrorAction SilentlyContinue
         }
         if ($updateExit -eq 0) {

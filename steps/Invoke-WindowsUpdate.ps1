@@ -103,6 +103,24 @@ function Invoke-UpdatePass {
     $result
 }
 
+# Start the Windows Update service before the first pass. On a fresh VM
+# (2026-11-28) the first pass failed with "Cannot start service wuauserv"
+# right after the services tweak set it to Manual; the retry worked, but
+# the failed pass cost a full scan. A disabled service is reported plainly.
+function Start-WindowsUpdateService {
+    $svc = Get-Service -Name wuauserv -ErrorAction SilentlyContinue
+    if (-not $svc) { return }
+    if ($svc.StartType -eq 'Disabled') {
+        Write-StepLine '[warn] The Windows Update service (wuauserv) is disabled. Set it to Manual in services.msc, or undo the tool that disabled it.' $LogFile
+        return
+    }
+    for ($i = 1; $i -le 3 -and $svc.Status -ne 'Running'; $i++) {
+        try { Start-Service -Name wuauserv -ErrorAction Stop } catch { Start-Sleep -Seconds 5 }
+        $svc.Refresh()
+    }
+}
+if (-not $PSBoundParameters.ContainsKey('JobBody')) { Start-WindowsUpdateService }
+
 $attempt = 0
 do {
     $final = $attempt -ge $Retries
