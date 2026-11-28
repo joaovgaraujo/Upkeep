@@ -183,6 +183,11 @@ vale entender:
   num PC que já está nela. O Chocolatey e o topgrade deixam em paz todo app que
   o winget acompanha, e o winget é encontrado mesmo quando a pasta dele falta no
   PATH.
+- **O PC novo atualiza tudo (1.9.10).** A configuração termina com uma
+  atualização completa e liga mais coisas por padrão, como modo escuro, menos
+  telemetria e menos apps pré-instalados. Cada uma pode ser desmarcada. A
+  versão sem direitos de administrador agora funciona num PC novo, e uma
+  atualização que para antes do fim não informa mais sucesso.
 
 - **Pins: vale a pena ler este item.** Um pacote fixado ("pin") deixa de
   receber atualizações, *inclusive atualizações de segurança*. Quatro

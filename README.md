@@ -182,6 +182,11 @@ needs it. That has consequences worth understanding:
   and the System theme follows Windows' dark setting. The 26H2 option is hidden
   on a PC that already has it. Chocolatey and topgrade leave alone every app
   winget tracks, and winget is found even when its folder is missing from PATH.
+- **New PC setup updates everything (1.9.10).** It ends with a full update and
+  turns more on by default, such as dark mode, less telemetry and fewer
+  preinstalled apps. Each one can be unticked. The version without
+  administrator rights now works on a fresh PC, and an update run that stops
+  early no longer reports success.
 
 - **Pins: read this one.** A pinned package stops receiving updates,
   *including security updates*. Four packages ship pinned, for two different
