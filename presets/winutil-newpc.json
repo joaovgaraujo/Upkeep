@@ -1,1 +1,24 @@
-["WPFTweaksActivity", "WPFTweaksConsumerFeatures", "WPFTweaksEndTaskOnTaskbar"]
+[
+  "WPFTweaksTelemetry",
+  "WPFTweaksActivity",
+  "WPFTweaksConsumerFeatures",
+  "WPFAppxMicrosoft_WindowsFeedbackHub",
+  "WPFAppxMicrosoft_GetHelp",
+  "WPFAppxMicrosoft_MicrosoftOfficeHub",
+  "WPFAppxMicrosoft_MicrosoftSolitaireCollection",
+  "WPFAppxMicrosoft_PowerAutomateDesktop",
+  "WPFAppxMicrosoft_WindowsDevHome",
+  "WPFAppxMicrosoft_BingNews",
+  "WPFAppxMicrosoft_BingSearch",
+  "WPFAppxMicrosoft_StartExperiencesApp",
+  "WPFAppxMicrosoft_Copilot",
+  "WPFTweaksDisableStoreSearch",
+  "WPFTweaksEdgeDebloat",
+  "WPFTweaksBraveDebloat",
+  "WPFTweaksDeliveryOptimization",
+  "WPFTweaksServices",
+  "WPFTweaksEndTaskOnTaskbar",
+  "WPFTweaksDisableExplorerAutoDiscovery",
+  "WPFTweaksWPBT",
+  "WPFTweaksRazerBlock"
+]

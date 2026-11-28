@@ -151,3 +151,24 @@ exit $LASTEXITCODE
         @(Get-ChildItem "$case\Upkeep\Reports" -Filter results.json -Recurse).Count | Should -Be 1
     }
 }
+
+Describe 'New PC update phase' {
+    It 'is a setup phase that -SkipUpdate turns off and a relaunch keeps' {
+        $setup = Get-Content "$repo\Setup-NewPC.ps1" -Raw
+        $setup | Should -Match '\[switch\]\$SkipUpdate'
+        $setup | Should -Match "if \(\`$SkipUpdate\)\s+\{ \`$argList \+= '-SkipUpdate' \}"
+        $setup | Should -Match "Add-PhaseResult 'Update everything' 'Skipped'"
+    }
+    It 'is never run again by the restart continuation' {
+        $resume = Get-Content "$repo\steps\Resume-Setup.ps1" -Raw
+        $resume | Should -Match "Setup-NewPC\.ps1'\)[^\r\n]*-SkipUpdate"
+    }
+    It 'reports DryRun without starting the engine' {
+        $case = Join-Path $TestDrive ([guid]::NewGuid().ToString())
+        New-Item -ItemType Directory -Path $case | Out-Null
+        $wrapper = '$env:LOCALAPPDATA = "' + $case + '"; & "' + $repo + '\Setup-NewPC.ps1" -DryRun -SkipRestorePoint -SkipTweaks -SkipDrivers -SkipApps -NoToggles; exit $LASTEXITCODE'
+        $output = & $ps51 -NoProfile -ExecutionPolicy Bypass -Command $wrapper 2>&1 | Out-String
+        $output | Should -Match 'Update everything\s+DryRun'
+        $output | Should -Not -Match '\[update\] Updating everything'
+    }
+}

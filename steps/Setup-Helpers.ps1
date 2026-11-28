@@ -147,8 +147,11 @@ function Disable-SmartAppControl {
 function Get-SmartAppControlBlocks {
     param([datetime]$Since)
     $events = @()
+    # SilentlyContinue, not Stop: "no events found" is the usual answer, and
+    # a caught Stop still printed a TerminatingError line into setup's
+    # transcript on every clean run.
     try {
-        $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-CodeIntegrity/Operational'; Id = 3077, 3033; StartTime = $Since } -ErrorAction Stop)
+        $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-CodeIntegrity/Operational'; Id = 3077, 3033; StartTime = $Since } -ErrorAction SilentlyContinue)
     } catch { return @() }
     $files = foreach ($e in $events) {
         $xml = [xml]$e.ToXml()

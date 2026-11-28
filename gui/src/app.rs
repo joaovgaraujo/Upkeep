@@ -202,6 +202,8 @@ pub struct DashboardApp {
     newpc_drivers: bool,
     newpc_oosu: bool,
     newpc_apps: bool,
+    /// Run the full update after setup (Setup-NewPC.ps1 Phase 7).
+    newpc_update: bool,
 
     // Optimize page: parallel selection flags for optimize::TWEAKS/TOGGLES.
     opt_tweaks: Vec<bool>,
@@ -410,6 +412,7 @@ impl DashboardApp {
             newpc_drivers: false,
             newpc_oosu: false,
             newpc_apps: true,
+            newpc_update: true,
             opt_tweaks: optimize::TWEAKS.iter().map(|t| t.default_on).collect(),
             opt_toggles: optimize::TOGGLES.iter().map(|t| t.default_on).collect(),
             opt_oosu: false,
@@ -4184,6 +4187,13 @@ impl DashboardApp {
                 t.setup_apps_desc,
                 |_| {},
             );
+            explained_phase(
+                ui,
+                &mut self.newpc_update,
+                t.setup_update_title,
+                t.setup_update_desc,
+                |_| {},
+            );
 
             ui.add_space(12.0);
             ui.horizontal_wrapped(|ui| {
@@ -4238,7 +4248,8 @@ impl DashboardApp {
                 || self.newpc_toggles
                 || self.newpc_drivers
                 || self.newpc_oosu
-                || self.newpc_apps;
+                || self.newpc_apps
+                || self.newpc_update;
             let enabled = any && self.root.is_some();
             let button = egui::Button::new(
                 egui::RichText::new(t.setup_run_cta)
@@ -4480,6 +4491,9 @@ impl DashboardApp {
         }
         if !self.newpc_apps {
             cmd.arg("-SkipApps");
+        }
+        if !self.newpc_update {
+            cmd.arg("-SkipUpdate");
         }
         if self.newpc_oosu {
             cmd.args(["-Oosu", "-OosuMode"]);

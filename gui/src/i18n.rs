@@ -146,6 +146,8 @@ pub struct Strings {
     pub setup_oosu_desc: &'static str,
     pub setup_apps_title: &'static str,
     pub setup_apps_desc: &'static str,
+    pub setup_update_title: &'static str,
+    pub setup_update_desc: &'static str,
 
     // -- Optimize page ------------------------------------------------------------
     pub optimize_title: &'static str,
@@ -431,6 +433,8 @@ pub static EN: Strings = Strings {
     setup_oosu_desc: "A well-known free privacy tool that turns off dozens of Windows data-collection switches in one go. Automatic applies O&O's own 'Recommended' settings silently; Manual opens the program so you pick yourself.",
     setup_apps_title: "Essential apps",
     setup_apps_desc: "Installs six essentials. Prepares WinGet and Chocolatey, skips installed apps, and saves failures for retry. Choose extra apps on Install Apps.",
+    setup_update_title: "Update everything",
+    setup_update_desc: "Then runs the full update: apps, Windows Update, the Store, Steam and developer tools. A new Windows install is usually weeks behind.",
 
     optimize_title: "Optimize Windows",
     optimize_subtitle: "Recommended tweaks, each explained in plain language. A restore point is created first, so everything can be undone. Items marked \u{26A0} have a real trade-off. Read them before applying.",
@@ -700,6 +704,8 @@ pub static PT_BR: Strings = Strings {
     setup_oosu_desc: "Ferramenta de privacidade gratuita e conhecida que desliga dezenas de op\u{e7}\u{f5}es de coleta de dados do Windows de uma vez. No autom\u{e1}tico, as configura\u{e7}\u{f5}es 'recomendadas' da pr\u{f3}pria O&O s\u{e3}o aplicadas em sil\u{ea}ncio; no manual, o programa abre para voc\u{ea} escolher.",
     setup_apps_title: "Apps essenciais",
     setup_apps_desc: "Instala seis apps essenciais. Prepara WinGet e Chocolatey, pula apps instalados e salva falhas para tentar novamente. Escolha extras em Instalar Apps.",
+    setup_update_title: "Atualizar tudo",
+    setup_update_desc: "Depois roda a atualiza\u{e7}\u{e3}o completa: apps, Windows Update, Store, Steam e ferramentas de desenvolvimento. Uma instala\u{e7}\u{e3}o nova do Windows costuma estar semanas atrasada.",
 
     optimize_title: "Otimizar o Windows",
     optimize_subtitle: "Ajustes recomendados, cada um explicado em linguagem simples. Um ponto de restaura\u{e7}\u{e3}o \u{e9} criado antes de tudo, ent\u{e3}o d\u{e1} para desfazer qualquer coisa. Itens marcados com \u{26A0} t\u{ea}m um efeito colateral real. Leia antes de aplicar.",

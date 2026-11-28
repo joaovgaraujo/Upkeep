@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     One-shot basic setup for a fresh Windows installation: restore point,
     curated winutil tweaks + junk-app removal, quality-of-life registry
@@ -19,6 +19,7 @@
                           when an NVIDIA GPU is present and the package
                           exists -- see NVCleanPackagePath in settings.json)
       5. Apps            (Install-Apps.ps1 -Preset <AppsPreset>)
+      6. Update          (SystemUpdate_Topgrade.bat, everything on; -SkipUpdate)
 
     Tool paths are read from settings.json next to this script (same file
     the dashboard uses). winutil is NOT downloaded: the copy in
@@ -57,12 +58,15 @@ param(
     [switch]$SkipDrivers,
     [switch]$InstallDrivers,
     [switch]$SkipApps,
+    # Leave out the final full update (Phase 7).
+    [switch]$SkipUpdate,
     [switch]$NoToggles,
     [switch]$NoRebootPrompt,
     [switch]$DisableSmartAppControl,
 
     [Parameter()]
-    [string[]]$Toggles = @('file-extensions', 'long-paths'),
+    # Same defaults as the New PC page (gui/src/optimize.rs, default_on).
+    [string[]]$Toggles = @('dark-theme', 'file-extensions', 'hidden-files', 'mouse-accel-off', 'sticky-keys-off', 'long-paths'),
 
     # O&O ShutUp10++. Mode 'auto' (default) applies a config silently with
     # /quiet: your exported config (settings.json key OOSUConfigPath) if set,
@@ -129,6 +133,7 @@ function Get-RelaunchArgs {
     if ($SkipDrivers)         { $argList += '-SkipDrivers' }
     if ($InstallDrivers)      { $argList += '-InstallDrivers' }
     if ($SkipApps)            { $argList += '-SkipApps' }
+    if ($SkipUpdate)          { $argList += '-SkipUpdate' }
     if ($NoRebootPrompt)      { $argList += '-NoRebootPrompt' }
     if ($DisableSmartAppControl) { $argList += '-DisableSmartAppControl' }
     if ($Oosu)                { $argList += @('-Oosu', '-OosuMode', $OosuMode) }
@@ -470,6 +475,17 @@ function Invoke-WinutilConfig {
                     Add-PhaseResult "Tweak $selection" $store.Status $store.Detail
                     continue
                 }
+                if ($selection -eq 'WPFTweaksDisableExplorerAutoDiscovery') {
+                    # winutil's script first deletes Explorer's view cache (Bags,
+                    # BagMRU). On a fresh profile they don't exist yet, the delete
+                    # errors, and winutil reports the tweak as failed although it
+                    # still sets FolderType (fresh VM, 2026-11-28). Creating the
+                    # empty keys gives the delete something to remove.
+                    foreach ($key in 'Bags', 'BagMRU') {
+                        $path = "HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\$key"
+                        if (-not (Test-Path -LiteralPath $path)) { New-Item -Path $path -Force | Out-Null }
+                    }
+                }
                 $selectionNumber++
                 $reportPrefix = Join-Path $reportDir ('winutil-{0:D2}-{1}' -f $selectionNumber, $selection)
                 $singleConfig = "$reportPrefix.json"
@@ -495,8 +511,17 @@ function Invoke-WinutilConfig {
                     }
                     if ($proc.ExitCode -ne 0) { throw "winutil exited $($proc.ExitCode). $logDetail" }
                     # Winutil reports warnings in its headless summary and still exits 0.
-                    if (Select-String -LiteralPath $stdoutPath -Pattern '^Completed with warnings\.' -Quiet) {
+                    # A warning that only says a service is already set some
+                    # other way (Telemetry, earlier in the same run, disables
+                    # DiagTrack before Services expects it Automatic) is not a
+                    # problem worth flagging.
+                    $warnLines = @(Select-String -LiteralPath $stdoutPath -Pattern '\[WARN\]' |
+                        Where-Object { $_.Line -notmatch 'Tweaks job finished .* warning' })
+                    $realWarnings = @($warnLines | Where-Object { $_.Line -notmatch 'leaving it unchanged\.' })
+                    if ((Select-String -LiteralPath $stdoutPath -Pattern '^Completed with warnings\.' -Quiet) -and $realWarnings.Count -gt 0) {
                         Add-PhaseResult "Tweak $selection" 'Warning' "winutil completed with warnings. $logDetail"
+                    } elseif ($warnLines.Count -gt 0) {
+                        Add-PhaseResult "Tweak $selection" 'Completed' "Some services were already set and left as they were. $logDetail"
                     } else {
                         Add-PhaseResult "Tweak $selection" 'Completed' "winutil exited 0. $logDetail"
                     }
@@ -570,6 +595,9 @@ if (-not $SkipRestorePoint -and ($phaseResults | Where-Object { $_.Phase -eq 'Re
 
 
 } catch { Add-PhaseResult 'Windows tweaks' 'Failed' $_.Exception.Message }
+# winutil shares this console and leaves it titled "Administrator: WinUtil"
+# for the rest of setup, including the long update phase.
+try { $Host.UI.RawUI.WindowTitle = 'Upkeep - New PC setup' } catch {}
 # ---------------------------------------------------------------------------
 # Phase 3: registry toggles
 # ---------------------------------------------------------------------------
@@ -937,6 +965,44 @@ if ($SkipApps) {
             Add-PhaseResult 'Apps' 'OK'
         } else {
             Add-PhaseResult 'Apps' 'Failed' "exit $appsExit"
+        }
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Phase 7: update everything
+# ---------------------------------------------------------------------------
+# A fresh Windows image is weeks or months behind, and the apps just
+# installed may have newer versions too. This is the same engine the Update
+# page runs, with every category on: winget, Windows Update, the Store,
+# Steam and the developer tools.
+if ($SkipUpdate) {
+    Write-Output "[update] Skipped by request."
+    Add-PhaseResult 'Update everything' 'Skipped'
+} elseif ($DryRun) {
+    Add-PhaseResult 'Update everything' 'DryRun'
+} else {
+    $engine = Join-Path $PSScriptRoot 'SystemUpdate_Topgrade.bat'
+    if (-not (Test-Path -LiteralPath $engine)) {
+        Add-PhaseResult 'Update everything' 'Failed' 'SystemUpdate_Topgrade.bat missing'
+    } else {
+        Write-Output "[update] Updating everything (apps, Windows, Store, Steam, developer tools)..."
+        # DASHBOARD_RUN=1: no prompts or closing countdown, as from the GUI.
+        $env:DASHBOARD_RUN = '1'
+        try {
+            & cmd.exe /c "`"$engine`"" 2>&1 | ForEach-Object { Write-Output "$_" }
+            $updateExit = $LASTEXITCODE
+        } catch {
+            Write-Warning $_
+            $updateExit = 1
+        } finally {
+            Remove-Item Env:DASHBOARD_RUN -ErrorAction SilentlyContinue
+        }
+        if ($updateExit -eq 0) {
+            Add-PhaseResult 'Update everything' 'OK'
+        } else {
+            # The engine's own summary above names the step that failed.
+            Add-PhaseResult 'Update everything' 'Warning' "exit $updateExit; see the update summary above"
         }
     }
 }

@@ -25,12 +25,20 @@ try {
     if ($state.Tweaks.Count) {
         $config = Join-Path $root 'resume-tweaks.json'
         ConvertTo-Json -InputObject @($state.Tweaks) | Set-Content -LiteralPath $config -Encoding UTF8
-        & (Join-Path $root 'Setup-NewPC.ps1') -WinutilConfig $config -SkipDrivers -SkipApps -NoToggles -NoRebootPrompt -Resumed
+        # -SkipUpdate: the full update already ran before the restart.
+        & (Join-Path $root 'Setup-NewPC.ps1') -WinutilConfig $config -SkipDrivers -SkipApps -SkipUpdate -NoToggles -NoRebootPrompt -Resumed
         if ($LASTEXITCODE -eq 3010) { $remainingTweaks = @($state.Tweaks) }
         elseif ($LASTEXITCODE -ne 0) { $failed = $true }
     }
     $state.Status = if ($failed) { 'NeedsAttention' } else { 'Completed' }
-    $state.Detail = 'Continuation finished. See app/setup reports for results. Docker first-run terms and Linux user creation remain interactive.'
+    $detail = if (-not $state.Apps.Count -and -not $state.Tweaks.Count) {
+        'Restart finished. Nothing was left to install.'
+    } else {
+        'Continuation finished. See app/setup reports for results.'
+    }
+    # Only worth saying when one of those apps was part of the continuation.
+    if (@($state.Apps) -match 'docker|wsl') { $detail += ' Docker first-run terms and Linux user creation remain interactive.' }
+    $state.Detail = $detail
     Save-SetupResumeState $StatePath $state
     $results = @()
     if (Test-Path -LiteralPath $appReport) { $results = @((Get-Content -LiteralPath $appReport -Raw | ConvertFrom-Json)) }

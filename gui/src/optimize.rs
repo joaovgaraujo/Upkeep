@@ -35,7 +35,7 @@ pub const TWEAKS: &[TweakOption] = &[
     TweakOption {
         slug: "telemetry",
         ids: &["WPFTweaksTelemetry"],
-        default_on: false,
+        default_on: true,
         caution: false,
     },
     TweakOption {
@@ -53,13 +53,13 @@ pub const TWEAKS: &[TweakOption] = &[
     TweakOption {
         slug: "debloat-apps",
         ids: DEBLOAT_APPX,
-        default_on: false,
+        default_on: true,
         caution: false,
     },
     TweakOption {
         slug: "store-search",
         ids: &["WPFTweaksDisableStoreSearch"],
-        default_on: false,
+        default_on: true,
         caution: false,
     },
     TweakOption {
@@ -71,25 +71,25 @@ pub const TWEAKS: &[TweakOption] = &[
     TweakOption {
         slug: "edge-debloat",
         ids: &["WPFTweaksEdgeDebloat"],
-        default_on: false,
+        default_on: true,
         caution: false,
     },
     TweakOption {
         slug: "brave-debloat",
         ids: &["WPFTweaksBraveDebloat"],
-        default_on: false,
+        default_on: true,
         caution: false,
     },
     TweakOption {
         slug: "delivery-optimization",
         ids: &["WPFTweaksDeliveryOptimization"],
-        default_on: false,
+        default_on: true,
         caution: false,
     },
     TweakOption {
         slug: "services-manual",
         ids: &["WPFTweaksServices"],
-        default_on: false,
+        default_on: true,
         caution: false,
     },
     TweakOption {
@@ -101,7 +101,7 @@ pub const TWEAKS: &[TweakOption] = &[
     TweakOption {
         slug: "explorer-discovery",
         ids: &["WPFTweaksDisableExplorerAutoDiscovery"],
-        default_on: false,
+        default_on: true,
         caution: false,
     },
     TweakOption {
@@ -119,7 +119,7 @@ pub const TWEAKS: &[TweakOption] = &[
     TweakOption {
         slug: "wpbt",
         ids: &["WPFTweaksWPBT"],
-        default_on: false,
+        default_on: true,
         caution: false,
     },
     TweakOption {
@@ -137,7 +137,7 @@ pub const TWEAKS: &[TweakOption] = &[
     TweakOption {
         slug: "razer-block",
         ids: &["WPFTweaksRazerBlock"],
-        default_on: false,
+        default_on: true,
         caution: false,
     },
 ];
@@ -151,7 +151,7 @@ pub struct ToggleOption {
 pub const TOGGLES: &[ToggleOption] = &[
     ToggleOption {
         slug: "dark-theme",
-        default_on: false,
+        default_on: true,
     },
     ToggleOption {
         slug: "file-extensions",
@@ -159,11 +159,11 @@ pub const TOGGLES: &[ToggleOption] = &[
     },
     ToggleOption {
         slug: "hidden-files",
-        default_on: false,
+        default_on: true,
     },
     ToggleOption {
         slug: "mouse-accel-off",
-        default_on: false,
+        default_on: true,
     },
     ToggleOption {
         slug: "num-lock",
@@ -171,7 +171,7 @@ pub const TOGGLES: &[ToggleOption] = &[
     },
     ToggleOption {
         slug: "sticky-keys-off",
-        default_on: false,
+        default_on: true,
     },
     ToggleOption {
         slug: "verbose-bsod",
@@ -224,6 +224,34 @@ mod tests {
         assert!(parsed.contains(&"WPFTweaksTelemetry".to_string()));
         assert!(parsed.contains(&"WPFAppxMicrosoft_Copilot".to_string()));
         assert_eq!(parsed.len(), 1 + DEBLOAT_APPX.len());
+    }
+
+    /// Unattended Setup-NewPC.ps1 (no GUI) must apply the same defaults the
+    /// New PC page starts with: presets/winutil-newpc.json for the tweaks,
+    /// the -Toggles default for the toggles.
+    #[test]
+    fn unattended_defaults_match_the_new_pc_page() {
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let defaults: Vec<bool> = TWEAKS.iter().map(|t| t.default_on).collect();
+        let expected: Vec<String> = serde_json::from_str(&winutil_config_json(&defaults)).unwrap();
+        let preset: Vec<String> = serde_json::from_str(
+            &std::fs::read_to_string(repo.join("presets").join("winutil-newpc.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(preset, expected, "presets/winutil-newpc.json");
+
+        let setup = std::fs::read_to_string(repo.join("Setup-NewPC.ps1")).unwrap();
+        let line = setup
+            .lines()
+            .find(|l| l.trim_start().starts_with("[string[]]$Toggles = @("))
+            .expect("Setup-NewPC.ps1 -Toggles default");
+        let toggles: Vec<&str> = line.split('\'').skip(1).step_by(2).collect();
+        let defaults: Vec<bool> = TOGGLES.iter().map(|t| t.default_on).collect();
+        assert_eq!(
+            toggles.join(","),
+            toggles_arg(&defaults),
+            "Setup-NewPC.ps1 -Toggles"
+        );
     }
 
     #[test]

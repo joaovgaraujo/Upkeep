@@ -30,7 +30,8 @@
 param(
     [string]$LogFile,
     [ValidateRange(1, 600)][int]$TimeoutMin = 40,
-    [ValidateRange(1, 3600)][int]$HeartbeatSec = 300,
+    # One line a minute: five silent minutes read as a hang.
+    [ValidateRange(1, 3600)][int]$HeartbeatSec = 60,
     [ValidateRange(0, 3)][int]$Retries = 1,
     # Tests substitute their own job body.
     [scriptblock]$JobBody = {
@@ -44,6 +45,17 @@ param(
 
 $started = Get-Date
 $deadline = $started.AddMinutes($TimeoutMin)
+
+# What Windows is doing while PSWindowsUpdate prints nothing, for the
+# heartbeat. TiWorker is the servicing worker that installs packages; the
+# cumulative update keeps it busy for many minutes with no output at all,
+# which on a fresh PC looked like a hang (2026-11-28).
+function Get-WindowsUpdateActivity {
+    if (Get-Process -Name TiWorker -ErrorAction SilentlyContinue) {
+        return 'Windows is installing updates'
+    }
+    'Windows is downloading or checking updates'
+}
 
 # One pass of the job. Returns 'ok', 'failed' or 'timeout'.
 function Invoke-UpdatePass {
@@ -70,7 +82,7 @@ function Invoke-UpdatePass {
                 return 'timeout'
             }
             if (($now - $lastOutput).TotalSeconds -ge $HeartbeatSec) {
-                Write-StepLine "[winupdate] still running ($(Format-Minutes ($now - $started)) elapsed, no output for $(Format-Minutes ($now - $lastOutput)))..." $LogFile
+                Write-StepLine "[winupdate] still running, $(Get-WindowsUpdateActivity) ($(Format-Minutes ($now - $started)) elapsed)..." $LogFile
                 $lastOutput = $now
             }
             Start-Sleep -Seconds 2
