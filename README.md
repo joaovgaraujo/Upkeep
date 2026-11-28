@@ -225,6 +225,14 @@ half ready, instead of hanging on the first thing that is missing:
   lowers protection for the whole PC: recent Windows 11 builds can turn it
   back on in **Windows Security > App & browser control**, older ones only
   after a reset. On a managed PC, ask your administrator instead.
+- **Windows blocks the installer.** With Smart App Control on,
+  `Upkeep-Setup.exe` can fail with "An Application Control policy has blocked
+  this file", because Upkeep is not signed. Download `Upkeep-Portable.zip`
+  instead, extract it and run `Upkeep.exe`. In a test on Windows 11 build
+  26300 the installer was blocked and the portable version started. Windows
+  decides by each file's reputation, so it can block the portable version
+  too. In that case, Smart App Control has to be turned off in
+  **Windows Security > App & browser control** before Upkeep can run.
 - **Restart pending (Windows Update).** The few winutil tweaks that go
   through Windows servicing (Recall removal, component cleanup, reserved
   storage, optional features) are deferred. A prompt offers restart now,

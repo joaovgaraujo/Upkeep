@@ -108,7 +108,9 @@ Notes:
   (Recommended preset + Disable Installer Telemetry + Unattended Express),
   save the exe path into settings.json as NVCleanPackagePath - after that
   the button runs it unattended with -y -noreboot.
-- Unsigned exe: SmartScreen may warn on first run on a new machine.
+- Unsigned exe: SmartScreen may warn on first run on a new machine. If Smart
+  App Control blocks it, turn that off in Windows Security > App & browser
+  control.
 '@
 if ($NoAdmin) {
     $readme = @'
@@ -128,6 +130,10 @@ It skips everything that needs administrator rights: Windows Update and the
 26H2 step, Chocolatey, machine-wide apps, G HUB, RustDesk, restoring startup
 services, and the Install, New PC, Optimize and Startup & Services pages. An
 installer that asks for elevation fails instead of prompting.
+
+topgrade needs the Microsoft Visual C++ runtime. On a PC without it, the
+language tools and extensions are skipped, since only an administrator can
+install that runtime; the other updates still run.
 
 Settings and logs go to your own profile (AppData and Documents), as with
 the installed version.

@@ -231,6 +231,15 @@ que falta:
   Windows 11 permitem religar em **Segurança do Windows > Controle de
   aplicativos e do navegador**; as antigas, só reinstalando. Num PC
   gerenciado, peça ao administrador.
+- **O Windows bloqueia o instalador.** Com o Controle Inteligente de
+  Aplicativos ligado, o `Upkeep-Setup.exe` pode falhar com a mensagem de que
+  uma política de Controle de Aplicativos bloqueou o arquivo, porque o Upkeep
+  não é assinado. Baixe o `Upkeep-Portable.zip`, extraia e abra o
+  `Upkeep.exe`. Num teste no Windows 11 build 26300, o instalador foi
+  bloqueado e a versão portátil abriu. O Windows decide pela reputação de
+  cada arquivo, então pode bloquear também a versão portátil. Nesse caso, é
+  preciso desligar o Controle Inteligente de Aplicativos em **Segurança do
+  Windows > Controle de aplicativos e do navegador** para abrir o Upkeep.
 - **Reinicialização pendente (Windows Update).** Os poucos ajustes do winutil
   que passam pelo serviço de manutenção do Windows (remoção do Recall,
   limpeza de componentes, armazenamento reservado, recursos opcionais) ficam
