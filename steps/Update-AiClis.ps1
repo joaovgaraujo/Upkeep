@@ -52,9 +52,13 @@ param(
     # Defaults to settings.json next to the steps folder (set below:
     # Windows PowerShell 5.1 leaves $PSScriptRoot empty in a param default
     # when the script is started with -File, which is how the engine runs it).
-    [string]$SettingsPath
+    [string]$SettingsPath,
+    # The PATH new terminals get. Only tests pass it.
+    [string]$SavedPath
 )
 if (-not $SettingsPath) { $SettingsPath = Join-Path (Split-Path $PSScriptRoot -Parent) 'settings.json' }
+
+if (-not $SavedPath) { $SavedPath = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User') }
 
 $ErrorActionPreference = 'Continue'
 . (Join-Path $PSScriptRoot 'Deelevate.ps1')
@@ -181,6 +185,21 @@ function Get-RemoveCommand {
     }
 }
 
+# The folder a new terminal must have on PATH for this method's command to be
+# found, or $null when it is on PATH (or the folder is not known: winget).
+function Get-MissingPathFolder {
+    param($Tool, [string]$Method)
+    $dir = switch ($Method) {
+        'npm' { if ($npmRoot) { Split-Path $npmRoot } }
+        'native' { Split-Path $Tool.Exe }
+    }
+    if (-not $dir) { return $null }
+    foreach ($entry in $SavedPath -split ';') {
+        if ([Environment]::ExpandEnvironmentVariables($entry).Trim().TrimEnd('\') -eq $dir.TrimEnd('\')) { return $null }
+    }
+    $dir
+}
+
 $reset = "`$env:PSModulePath = [Environment]::GetEnvironmentVariable('PSModulePath','Machine'); "
 $script:inProcess = $false
 function Invoke-AsUser {
@@ -291,7 +310,14 @@ foreach ($t in $tools) {
                 }
             }
             # Remove the other installs only once the preferred one is there.
-            if ($have) {
+            # Its folder must also be on the saved PATH, or the command would
+            # disappear from new terminals.
+            $missing = if ($have) { Get-MissingPathFolder -Tool $t -Method $pref }
+            if ($missing) {
+                foreach ($m in $others) {
+                    Add-Manual -Tool $t -Method $m -Current $current[$m] -Reason "kept: $missing is not on PATH, so new terminals would not find $($t.Process)" -Fix "Add $missing to your PATH, then run the update again."
+                }
+            } elseif ($have) {
                 foreach ($m in $others) {
                     $rm = Get-RemoveCommand -Tool $t -Method $m
                     Write-Log "[ai-cli] $($t.Name): removing the $(Format-Method $m) install ($($current[$m]))..."

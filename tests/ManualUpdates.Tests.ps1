@@ -269,7 +269,7 @@ function winget {
         }
     }
     It 'installs through npm first, then removes the winget install' {
-        $r = Invoke-Step -Script 'Update-AiClis.ps1' -Prelude $fakes -Arrange $settings -Arguments '-SettingsPath "$env:LOCALAPPDATA\settings.json"'
+        $r = Invoke-Step -Script 'Update-AiClis.ps1' -Prelude $fakes -Arrange $settings -Arguments '-SettingsPath "$env:LOCALAPPDATA\settings.json" -SavedPath "C:\x;$env:APPDATA\npm\"'
         $r.Code | Should -Be 0
         $r.Output | Should -Match 'switching from winget 2.1.302 to npm'
         $r.Output | Should -Match 'winget install removed'
@@ -278,6 +278,13 @@ function winget {
         $remove = [array]::IndexOf($calls, ($calls | Where-Object { $_ -match 'winget uninstall --id Anthropic.ClaudeCode' } | Select-Object -First 1))
         $install | Should -BeGreaterOrEqual 0
         $remove | Should -BeGreaterThan $install
+    }
+    It 'keeps the old install when npm''s folder is not on the saved PATH' {
+        $r = Invoke-Step -Script 'Update-AiClis.ps1' -Prelude $fakes -Arrange $settings -Arguments '-SettingsPath "$env:LOCALAPPDATA\settings.json" -SavedPath "C:\x"'
+        $r.Code | Should -Be 3
+        $r.Calls | Should -Not -Match 'winget uninstall'
+        $report = Get-Content "$($r.Case)\Upkeep\Reports\manual-updates-cli.json" -Raw | ConvertFrom-Json
+        $report.Reason | Should -Match 'is not on PATH'
     }
     It 'keeps the winget install when the npm install fails' {
         $r = Invoke-Step -Script 'Update-AiClis.ps1' -Prelude ("`$env:FAKE_NPM_FAIL = '1'`n" + $fakes) -Arrange $settings -Arguments '-SettingsPath "$env:LOCALAPPDATA\settings.json"'

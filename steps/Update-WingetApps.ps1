@@ -119,6 +119,12 @@ if ($selectionMode) {
 . (Join-Path $PSScriptRoot 'Deelevate.ps1')
 . (Join-Path $PSScriptRoot 'InUse.ps1')
 
+# winget lives in the per-user WindowsApps folder, which can be missing from
+# the saved user PATH (seen 2026-11-28) while winget itself is fine.
+if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
+    $windowsApps = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps'
+    if (Test-Path -LiteralPath (Join-Path $windowsApps 'winget.exe')) { $env:Path += ";$windowsApps" }
+}
 if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
     # Exit 2 = "nothing to do here", not a failure - the engine already
     # printed its own [warn] about winget being unavailable, and reporting

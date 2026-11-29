@@ -1,5 +1,6 @@
-//! Read-only checks of published stable GitHub releases. Never executes downloads.
-use std::{cmp::Ordering, time::Duration};
+//! Checks published stable GitHub releases and, on the user's click, installs
+//! one through `steps/Update-Upkeep.ps1`, which verifies its SHA-256 first.
+use std::{cmp::Ordering, path::Path, process::Command, time::Duration};
 
 pub const RELEASES_URL: &str = "https://github.com/joaovgaraujo/Upkeep/releases";
 
@@ -96,6 +97,125 @@ pub fn check() -> Result<Option<ReleaseCheck>, String> {
     parse_response(&text, env!("CARGO_PKG_VERSION"))
 }
 
+/// A downloaded release whose SHA-256 was checked, waiting to be installed.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct Prepared {
+    staging: String,
+    sha256: String,
+    #[serde(skip)]
+    version: String,
+}
+
+fn parse_prepared(text: &str, wanted: &str) -> Result<Prepared, String> {
+    let line = text
+        .lines()
+        .map(|l| l.trim_start_matches('\u{feff}').trim())
+        .rfind(|l| l.starts_with('{'))
+        .ok_or("The update could not be downloaded.")?;
+    let value: serde_json::Value = serde_json::from_str(line).map_err(|e| e.to_string())?;
+    if let Some(error) = value.get("error").and_then(|e| e.as_str()) {
+        return Err(error.into());
+    }
+    let mut ready: Prepared = serde_json::from_value(value).map_err(|e| e.to_string())?;
+    ready.version = wanted.into();
+    Ok(ready)
+}
+
+/// Downloads and checks the release for this copy. Changes nothing.
+pub fn prepare(root: &Path, wanted: &str) -> Result<Prepared, String> {
+    version(wanted)?;
+    let script = root.join("steps/Update-Upkeep.ps1");
+    let script = script.to_string_lossy();
+    let root = root.to_string_lossy();
+    let root = root.trim_end_matches('\\');
+    let mut args = vec![
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        &script,
+        "-Stage",
+        "Prepare",
+        "-Version",
+        wanted,
+        "-Root",
+        root,
+    ];
+    if crate::USER_MODE {
+        args.push("-UserMode");
+    }
+    let text = crate::system::run_hidden("powershell.exe", &args, Duration::from_secs(720))?;
+    parse_prepared(&text, wanted)
+}
+
+/// Starts the install step. It waits for this process to exit, so the caller
+/// closes the window right after.
+pub fn apply(root: &Path, ready: &Prepared) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let staging = Path::new(&ready.staging);
+    let mut cmd = Command::new("powershell.exe");
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+    ])
+    .arg(staging.join("Update-Upkeep.ps1"))
+    .args(["-Stage", "Apply", "-Version", &ready.version, "-Root"])
+    .arg(root.to_string_lossy().trim_end_matches('\\'))
+    .arg("-Exe")
+    .arg(exe)
+    .arg("-Staging")
+    .arg(staging)
+    .args(["-Sha256", &ready.sha256, "-WaitPid"])
+    .arg(std::process::id().to_string());
+    if crate::USER_MODE {
+        cmd.arg("-UserMode");
+    }
+    // Not inside the program folder: it is about to be replaced.
+    cmd.current_dir(std::env::temp_dir());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Could not start the update: {e}"))
+}
+
+/// Removes a download that will not be installed.
+pub fn discard(ready: &Prepared) {
+    let dir = Path::new(&ready.staging);
+    let ours = dir
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().starts_with("Upkeep-Update-"));
+    if ours {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+fn failure_line(log: &str) -> Option<String> {
+    log.lines()
+        .find_map(|l| l.split_once("FAILED: "))
+        .map(|(_, why)| why.trim().to_string())
+}
+
+/// Why the last self-update failed, once: the log is removed after reading.
+pub fn last_failure() -> Option<String> {
+    if cfg!(test) {
+        return None;
+    }
+    let path =
+        Path::new(&std::env::var_os("LOCALAPPDATA")?).join("Upkeep/Reports/update-upkeep.log");
+    let why = failure_line(&std::fs::read_to_string(&path).ok()?)?;
+    let _ = std::fs::rename(&path, path.with_extension("last.log"));
+    Some(why)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -108,6 +228,7 @@ mod tests {
             ("v1.10.0", "1.9.9", Ordering::Greater),
             ("v1.9.10", "1.9.9", Ordering::Greater),
             ("v1.9.11", "1.9.10", Ordering::Greater),
+            ("v1.9.12", "1.9.11", Ordering::Greater),
             ("v1.5.8", "1.5.8", Ordering::Equal),
             ("v1.5.3", "1.5.8", Ordering::Less),
         ] {
@@ -117,6 +238,53 @@ mod tests {
             assert_eq!(check.relation, expected);
             assert_eq!(check.url, format!("{RELEASES_URL}/tag/{published}"));
         }
+    }
+    #[test]
+    fn a_prepared_update_is_read_from_the_json_line_only() {
+        let ok = parse_prepared(
+            "noise\n{\"staging\":\"C:\\\\x\",\"sha256\":\"ab\"}\n",
+            "1.2.3",
+        )
+        .unwrap();
+        assert_eq!(
+            (ok.staging.as_str(), ok.sha256.as_str(), ok.version.as_str()),
+            ("C:\\x", "ab", "1.2.3")
+        );
+        assert_eq!(
+            parse_prepared("{\"error\":\"no match\"}", "1.2.3").unwrap_err(),
+            "no match"
+        );
+        assert!(parse_prepared("", "1.2.3").is_err());
+        assert!(parse_prepared("{\"staging\":\"x\"}", "1.2.3").is_err());
+    }
+    #[test]
+    fn prepare_refuses_anything_but_a_plain_version() {
+        for bad in ["../1", "1.2", "1.2.3; calc", ""] {
+            assert!(prepare(Path::new("C:/none"), bad).is_err());
+        }
+    }
+    #[test]
+    fn only_a_failed_update_leaves_a_message() {
+        assert_eq!(
+            failure_line("2026-11-29 10:00:00 Installing\n2026-11-29 10:00:01 FAILED: no space\n"),
+            Some("no space".into())
+        );
+        assert_eq!(failure_line("2026-11-29 10:00:00 Done.\n"), None);
+    }
+    #[test]
+    fn discard_only_removes_its_own_staging_folder() {
+        let base = std::env::temp_dir().join(format!("upkeep-discard-{}", std::process::id()));
+        for (name, stays) in [("other", true), ("Upkeep-Update-abc", false)] {
+            let dir = base.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            discard(&Prepared {
+                staging: dir.to_string_lossy().into_owned(),
+                sha256: String::new(),
+                version: String::new(),
+            });
+            assert_eq!(dir.exists(), stays);
+        }
+        let _ = std::fs::remove_dir_all(base);
     }
     #[test]
     fn rejects_unstable_invalid_or_untrusted_tags() {

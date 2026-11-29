@@ -182,6 +182,10 @@ needs it. That has consequences worth understanding:
   and the System theme follows Windows' dark setting. The 26H2 option is hidden
   on a PC that already has it. Chocolatey and topgrade leave alone every app
   winget tracks, and winget is found even when its folder is missing from PATH.
+- **One-click Upkeep updates, NVIDIA driver (1.9.12).** "Update now" downloads
+  the new Upkeep, checks its SHA-256, installs it and opens it again. New PC
+  setup installs the newest NVIDIA driver without the NVIDIA App (can be
+  unticked), and the Update page offers it. Optimize no longer runs an update.
 - **New PC setup fixes (1.9.11).** Turning off Smart App Control no longer
   stops setup, and an app that fails because a restart is pending is
   installed after the restart.

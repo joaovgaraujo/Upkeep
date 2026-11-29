@@ -14,13 +14,17 @@
     need a restart.
 
 .NOTES
-    Exit codes: 0 = current or listed; 2 = no NVIDIA GPU, or NVIDIA could
-    not be reached.
+    Exit codes: 0 = current, listed or installed; 2 = no NVIDIA GPU, or NVIDIA
+    could not be reached. With -Install also 3010 = restart to finish, 4 = the
+    newest driver does not cover the card, 1 = failed.
 #>
 [CmdletBinding()]
 param(
     [string]$LogFile,
-    [string]$QueryScript
+    [string]$QueryScript,
+    # Install the newer driver instead of only listing it (the NVIDIA driver
+    # box on the Update page, off by default).
+    [switch]$Install
 )
 $ErrorActionPreference = 'Continue'
 if (-not $QueryScript) { $QueryScript = Join-Path (Split-Path $PSScriptRoot -Parent) 'Get-NvidiaDriver.ps1' }
@@ -35,13 +39,16 @@ $reportDir = Join-Path $env:LOCALAPPDATA 'Upkeep\Reports'
 $manualPath = Join-Path $reportDir 'manual-updates-nvidia.json'
 Remove-Item -LiteralPath $manualPath -ErrorAction SilentlyContinue
 
-$gpu = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'NVIDIA' }) | Select-Object -First 1
+. (Join-Path $PSScriptRoot 'Nvidia-Helpers.ps1')
+$gpu = @(Get-NvidiaGpu) | Select-Object -First 1
 if (-not $gpu) { exit 2 }
 if (-not (Test-Path -LiteralPath $QueryScript)) { Write-Log "[nvidia] Driver check unavailable: $QueryScript is missing."; exit 2 }
 
 $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $QueryScript -DryRun 2>&1 | Out-String
 $newest = [regex]::Match($out, 'Newest driver:\s*(\d+\.\d+)').Groups[1].Value
 $installed = [regex]::Match($out, 'Installed driver:\s*(\d+\.\d+)').Groups[1].Value
+# A card with no NVIDIA driver at all: anything is newer.
+if ($newest -and -not $installed -and $Install) { $installed = '0.0' }
 if (-not $newest -or -not $installed) {
     Write-Log "[nvidia] Could not check for a newer driver for $($gpu.Name) (NVIDIA's driver service did not answer)."
     exit 2
@@ -49,6 +56,14 @@ if (-not $newest -or -not $installed) {
 if ([version]$newest -le [version]$installed) {
     Write-Log "[nvidia] $($gpu.Name): driver $installed is the newest."
     exit 0
+}
+if ($Install) {
+    Write-Log "[nvidia] Installing driver $newest ($($gpu.Name)). The screen can go blank for a moment."
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $QueryScript -Install -KeepAudio 2>&1 | ForEach-Object { Write-Log "$_" }
+    $code = $LASTEXITCODE
+    if ($code -in @(0, 3010, 4)) { exit $code }
+    Write-Log "[nvidia] Driver install failed (exit $code)."
+    exit 1
 }
 Write-Log "[nvidia] Driver update available: $installed -> $newest ($($gpu.Name)). Open NVCleanstall to install it without the extras."
 New-Item -ItemType Directory -Path $reportDir -Force | Out-Null

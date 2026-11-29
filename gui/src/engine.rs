@@ -99,6 +99,7 @@ pub struct SkipFlags {
     pub skip_store: bool,
     pub skip_apps: bool,
     pub skip_steam: bool,
+    pub install_nvidia: bool,
 }
 
 /// How the engine process ended. A dedicated enum instead of an `i32` with a
@@ -114,6 +115,7 @@ pub enum EngineExit {
 }
 
 pub enum AppEvent {
+    SelfUpdateReady(Result<crate::self_update::Prepared, String>),
     UpkeepRelease(Result<Option<crate::self_update::ReleaseCheck>, String>),
     UpdateInventory(Result<Vec<crate::updates::UpdateItem>, String>),
     AiCliChannels(Result<Vec<crate::updates::AiCliTool>, String>),
@@ -263,6 +265,7 @@ pub fn spawn_engine(
             ("DASHBOARD_SKIP_STORE", skip.skip_store),
             ("DASHBOARD_SKIP_APPS", skip.skip_apps),
             ("DASHBOARD_SKIP_STEAM", skip.skip_steam),
+            ("DASHBOARD_NVIDIA", skip.install_nvidia),
         ] {
             if skip_it {
                 cmd.env(key, "1");

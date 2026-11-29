@@ -555,12 +555,23 @@ if "%DASHBOARD_SKIP_APPS%"=="1" (
 if "%DASHBOARD_SKIP_OTHER_APPS%"=="1" set "TOPGRADE_STATUS=skipped"
 if "%TG_OK%"=="0" if not "%DASHBOARD_SKIP_APPS%"=="1" if not "%DASHBOARD_SKIP_OTHER_APPS%"=="1" set "TOPGRADE_STATUS=skipped - topgrade unavailable, see [warn] above"
 
-rem -- NVIDIA driver: check only, never install ------------------------------
+rem -- NVIDIA driver: check only, unless DASHBOARD_NVIDIA=1 --------------------
 rem    Nothing else here updates the GPU driver. steps\Check-NvidiaDriver.ps1
 rem    asks NVIDIA for the newest Game Ready driver (no download) and lists a
 rem    newer one at the end; the dashboard offers NVCleanstall for it.
+rem    With DASHBOARD_NVIDIA=1 (the Update page's NVIDIA driver box) it installs
+rem    the newer driver. Last step: the screen goes blank while it installs.
 set "NVIDIA_STATUS=skipped"
-if not "%DASHBOARD_SKIP_APPS%"=="1" (
+if "%USER_MODE%"=="1" set "DASHBOARD_NVIDIA="
+if "%DASHBOARD_NVIDIA%"=="1" (
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0steps\Check-NvidiaDriver.ps1" -LogFile "%LOGFILE%" -Install
+    set "NV_RC=!errorLevel!"
+    set "NVIDIA_STATUS=error - see log, exit !NV_RC!"
+    if "!NV_RC!"=="0" set "NVIDIA_STATUS=ok"
+    if "!NV_RC!"=="3010" set "NVIDIA_STATUS=ok - restart to finish"
+    if "!NV_RC!"=="4" set "NVIDIA_STATUS=skipped - newest driver does not cover this card"
+    if "!NV_RC!"=="2" set "NVIDIA_STATUS=skipped - no NVIDIA card, or NVIDIA not reachable"
+) else if not "%DASHBOARD_SKIP_APPS%"=="1" (
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0steps\Check-NvidiaDriver.ps1" -LogFile "%LOGFILE%"
 if "!errorLevel!"=="0" set "NVIDIA_STATUS=checked"
 )
@@ -691,7 +702,7 @@ if "%INTERACTIVE%"=="1" (
 )
 rem Return failure when a selected step failed; the summary keeps the details.
 set "FINAL_RC=0"
-for %%S in ("%WINGET_STATUS%" "%TOPGRADE_STATUS%" "%WU_STATUS%" "%FU_STATUS%" "%STORE_STATUS%" "%JD_STATUS%" "%STEAM_STATUS%") do (
+for %%S in ("%WINGET_STATUS%" "%TOPGRADE_STATUS%" "%WU_STATUS%" "%FU_STATUS%" "%STORE_STATUS%" "%JD_STATUS%" "%STEAM_STATUS%" "%NVIDIA_STATUS%") do (
     for /f "tokens=1" %%E in ("%%~S") do if /i "%%E"=="error" set "FINAL_RC=1"
 )
 exit /b %FINAL_RC%

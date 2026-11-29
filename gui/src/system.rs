@@ -159,6 +159,25 @@ pub(crate) fn kill_tree(child: &mut Child) {
     let _ = child.kill();
 }
 
+/// winget's folder, when winget is there but `path` does not list the folder.
+/// Windows normally puts it on the user PATH; it can go missing from there
+/// (seen 2026-11-28) and every winget call then fails. Appended, not put
+/// first: the folder also holds Store stubs for python.exe and others.
+pub fn path_with_winget(path: &str, local_app_data: &Path) -> Option<String> {
+    let dir = local_app_data.join("Microsoft").join("WindowsApps");
+    let listed = std::env::split_paths(path).any(|p| {
+        p.to_string_lossy()
+            .trim_end_matches('\\')
+            .eq_ignore_ascii_case(&dir.to_string_lossy())
+    });
+    // symlink_metadata: winget.exe there is an app alias, which plain
+    // metadata (and Path::exists) cannot open.
+    if listed || std::fs::symlink_metadata(dir.join("winget.exe")).is_err() {
+        return None;
+    }
+    Some(format!("{};{}", path.trim_end_matches(';'), dir.display()))
+}
+
 pub(crate) fn run_hidden(
     program: &str,
     args: &[&str],
@@ -872,5 +891,26 @@ Truncated Name that is lo\u{2026} Some.Id                  1.0                  
         // No recognizable extension: fall back to the first token rather than
         // swallowing the whole argument list.
         assert_eq!(exe_name("rundll32 shell32.dll,Control_RunDLL"), "rundll32");
+    }
+}
+
+#[cfg(test)]
+mod winget_path_tests {
+    use super::path_with_winget;
+
+    #[test]
+    fn winget_folder_is_appended_only_when_missing_and_present() {
+        let base = std::env::temp_dir().join(format!("upkeep-path-{}", std::process::id()));
+        let apps = base.join("Microsoft").join("WindowsApps");
+        assert_eq!(path_with_winget("C:\\a", &base), None);
+        std::fs::create_dir_all(&apps).unwrap();
+        std::fs::write(apps.join("winget.exe"), b"").unwrap();
+        assert_eq!(
+            path_with_winget("C:\\a;", &base),
+            Some(format!("C:\\a;{}", apps.display()))
+        );
+        let listed = format!("C:\\a;{}\\", apps.display().to_string().to_uppercase());
+        assert_eq!(path_with_winget(&listed, &base), None);
+        let _ = std::fs::remove_dir_all(base);
     }
 }

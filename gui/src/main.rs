@@ -97,6 +97,12 @@ fn main() {
     if dashboard_core::USER_MODE {
         std::env::set_var("UPKEEP_USER_MODE", "1");
     }
+    // Before anything starts a child process: they all inherit this PATH.
+    if let (Ok(path), Some(local)) = (std::env::var("PATH"), std::env::var_os("LOCALAPPDATA")) {
+        if let Some(fixed) = dashboard_core::system::path_with_winget(&path, local.as_ref()) {
+            std::env::set_var("PATH", fixed);
+        }
+    }
     // glow stays the default (smallest, what every release so far shipped).
     // Without a GPU driver (fresh install on "Microsoft Basic Display
     // Adapter") it fails before any window appears -- retry on wgpu/DX12,

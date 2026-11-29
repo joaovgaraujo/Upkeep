@@ -2,7 +2,7 @@
 .SYNOPSIS
     One-shot basic setup for a fresh Windows installation: restore point,
     curated winutil tweaks + junk-app removal, quality-of-life registry
-    toggles, drivers (SDIO, plus NVCleanstall package for NVIDIA GPUs) and
+    toggles, drivers (SDIO; NVIDIA's own driver with -InstallNvidia) and
     the essentials app pack.
 
 .DESCRIPTION
@@ -15,9 +15,9 @@
                           presets\winutil-newpc.json)
       3. Toggles         (registry: dark theme, file extensions, mouse
                           acceleration off, num lock, sticky keys off, ...)
-      4. Drivers         (SDIO -autoinstall; NVCleanstall prebuilt package
-                          when an NVIDIA GPU is present and the package
-                          exists -- see NVCleanPackagePath in settings.json)
+      4. Drivers         (SDIO -autoinstall with -InstallDrivers; with
+                          -InstallNvidia and an NVIDIA card, the package in
+                          NVCleanPackagePath, else the driver from NVIDIA)
       5. Apps            (Install-Apps.ps1 -Preset <AppsPreset>)
       6. Update          (SystemUpdate_Topgrade.bat, everything on; -SkipUpdate)
 
@@ -57,6 +57,9 @@ param(
     [switch]$SkipTweaks,
     [switch]$SkipDrivers,
     [switch]$InstallDrivers,
+    # Only the NVIDIA graphics driver, when the PC has an NVIDIA card. On by
+    # default on the New PC page; -InstallDrivers includes it.
+    [switch]$InstallNvidia,
     [switch]$SkipApps,
     # Leave out the final full update (Phase 7).
     [switch]$SkipUpdate,
@@ -101,6 +104,13 @@ $ErrorActionPreference = 'Stop'
 if (-not $InstallDrivers) { $SkipDrivers = $true }
 if ($NoToggles) { $Toggles = @() }
 
+# winget lives in the per-user WindowsApps folder, which can be missing from
+# the saved user PATH (seen 2026-11-28) while winget itself is fine.
+if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
+    $windowsApps = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps'
+    if (Test-Path -LiteralPath (Join-Path $windowsApps 'winget.exe')) { $env:Path += ";$windowsApps" }
+}
+
 # $PSScriptRoot is not reliably populated during param default evaluation in
 # Windows PowerShell 5.1, so resolve path defaults in the body (see
 # Install-Apps.ps1 for the same gotcha).
@@ -132,6 +142,7 @@ function Get-RelaunchArgs {
     if ($SkipTweaks)          { $argList += '-SkipTweaks' }
     if ($SkipDrivers)         { $argList += '-SkipDrivers' }
     if ($InstallDrivers)      { $argList += '-InstallDrivers' }
+    if ($InstallNvidia)       { $argList += '-InstallNvidia' }
     if ($SkipApps)            { $argList += '-SkipApps' }
     if ($SkipUpdate)          { $argList += '-SkipUpdate' }
     if ($NoRebootPrompt)      { $argList += '-NoRebootPrompt' }
@@ -747,7 +758,6 @@ function Get-SettingInt {
 if ($SkipDrivers) {
     Write-Output "[drivers] Skipped by request."
     Add-PhaseResult 'Drivers (SDIO)' 'Skipped'
-    Add-PhaseResult 'Drivers (NVIDIA)' 'Skipped'
  } else {
     if (-not $DryRun) {
         $driverBackup = Join-Path $reportDir 'drivers-before'
@@ -822,16 +832,27 @@ if ($SkipDrivers) {
 
     Add-PhaseResult 'USB4 driver check' 'Skipped' 'Machine-specific repair is available separately; not applied automatically.'
 
+}
+
+} catch { Add-PhaseResult 'Drivers' 'Failed' $_.Exception.Message }
+
+# Phase 4b: NVIDIA graphics driver. Its own try: a failed driver backup or
+# SDIO run above must not cost the graphics driver.
+try {
+if ($SkipDrivers -and -not $InstallNvidia) {
+    Add-PhaseResult 'Drivers (NVIDIA)' 'Skipped'
+} else {
     # NVIDIA GPU -> prefer the clean NVCleanstall-built package if prepared.
+    . (Join-Path $PSScriptRoot 'steps\Nvidia-Helpers.ps1')
     $hasNvidia = $false
     try {
-        $hasNvidia = [bool](Get-CimInstance Win32_VideoController -ErrorAction Stop | Where-Object { $_.Name -match 'NVIDIA' })
+        $hasNvidia = @(Get-NvidiaGpu).Count -gt 0
     } catch {
         Write-Output "[drivers] WARNING: could not query the GPU: $($_.Exception.Message)"
     }
 
     if (-not $hasNvidia) {
-        Write-Output "[drivers] No NVIDIA GPU detected -- skipping NVCleanstall."
+        Write-Output "[drivers] No NVIDIA GPU detected -- nothing to install."
         Add-PhaseResult 'Drivers (NVIDIA)' 'Skipped' 'no NVIDIA GPU'
     } else {
         $nvPkg = Get-SettingString 'NVCleanPackagePath'
@@ -861,11 +882,16 @@ if ($SkipDrivers) {
                     Add-PhaseResult 'Drivers (NVIDIA)' 'DryRun'
                 } else {
                     Write-Output "[drivers] NVIDIA GPU found - running the automatic clean driver update..."
-                    $LASTEXITCODE = Invoke-ProcessWithTimeout -FilePath powershell.exe -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File', "`"$nvScript`"", '-Install','-KeepAudio') -TimeoutMin 40
-                    if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -in @(0,3010)) {
-                        Add-PhaseResult 'Drivers (NVIDIA)' 'OK' "clean driver (exit $LASTEXITCODE)"
+                    $nvExit = Invoke-ProcessWithTimeout -FilePath powershell.exe -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File', "`"$nvScript`"", '-Install','-KeepAudio') -TimeoutMin 90
+                    if ($null -eq $nvExit) {
+                        Add-PhaseResult 'Drivers (NVIDIA)' 'Failed' 'timed out after 90 min'
+                    } elseif ($nvExit -in @(0,3010)) {
+                        # 3010 in the detail asks for a restart at the end.
+                        Add-PhaseResult 'Drivers (NVIDIA)' 'OK' "clean driver (exit $nvExit)"
+                    } elseif ($nvExit -eq 4) {
+                        Add-PhaseResult 'Drivers (NVIDIA)' 'Warning' 'the newest driver does not cover this card; get it from nvidia.com'
                     } else {
-                        Add-PhaseResult 'Drivers (NVIDIA)' 'Failed' "exit $LASTEXITCODE"
+                        Add-PhaseResult 'Drivers (NVIDIA)' 'Failed' "exit $nvExit"
                     }
                 }
             } else {

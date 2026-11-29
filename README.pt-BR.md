@@ -183,6 +183,11 @@ vale entender:
   num PC que já está nela. O Chocolatey e o topgrade deixam em paz todo app que
   o winget acompanha, e o winget é encontrado mesmo quando a pasta dele falta no
   PATH.
+- **Atualização do Upkeep com um clique, driver NVIDIA (1.9.12).** "Atualizar
+  agora" baixa o novo Upkeep, confere o SHA-256, instala e abre de novo. O PC
+  novo instala o driver NVIDIA mais recente sem o NVIDIA App (dá para
+  desmarcar), e a página Atualizar também oferece isso. O Otimizar não roda
+  mais uma atualização.
 - **Correções no PC novo (1.9.11).** Desligar o Smart App Control não para mais
   a configuração, e um app que falha porque há uma reinicialização pendente é
   instalado depois dela.

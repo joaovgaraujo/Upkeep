@@ -18,11 +18,12 @@ pub struct UpdatePlan {
     pub feature: bool,
     pub store: bool,
     pub steam: bool,
+    pub nvidia: bool,
     pub other_apps: bool,
     pub loading: bool,
     pub error: Option<String>,
     pub only_ids: Option<Vec<String>>,
-    pub review_categories: Option<[bool; 5]>,
+    pub review_categories: Option<[bool; 6]>,
     /// Claude Code / Codex CLI installs found before the run, with the
     /// install method the user wants each one updated through.
     pub ai_cli: Vec<AiCliTool>,
@@ -152,6 +153,7 @@ impl UpdatePlan {
                 || self.feature
                 || self.store
                 || self.steam
+                || self.nvidia
                 || self.other_apps)
     }
 }
@@ -171,6 +173,13 @@ pub fn inventory(root: &Path) -> Result<Vec<UpdateItem>, String> {
         ],
         Duration::from_secs(180),
     )?;
+    if text.contains("winget is not available") {
+        return Err(
+            "winget (Microsoft's App Installer) was not found, so the app list could not be read. \
+             Install or update App Installer from the Microsoft Store, then check again."
+                .into(),
+        );
+    }
     serde_json::from_str(text.trim_start_matches('\u{feff}').trim())
         .map_err(|e| format!("Could not read update inventory: {e}. {text}"))
 }

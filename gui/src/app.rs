@@ -129,6 +129,12 @@ pub struct DashboardApp {
     cat_store: bool,
     cat_apps: bool,
     cat_steam: bool,
+    /// Install a newer NVIDIA driver at the end of the run. Off by default.
+    cat_nvidia: bool,
+    /// Upkeep's own update: started, and what the last attempt failed with.
+    self_updating: bool,
+    self_update_error: Option<String>,
+    self_update_ready: Option<crate::self_update::Prepared>,
 
     status: HashMap<Category, Status>,
 
@@ -200,6 +206,8 @@ pub struct DashboardApp {
     newpc_tweaks: bool,
     newpc_toggles: bool,
     newpc_drivers: bool,
+    /// NVIDIA graphics driver only; skipped on PCs without an NVIDIA card.
+    newpc_nvidia: bool,
     newpc_oosu: bool,
     newpc_apps: bool,
     /// Run the full update after setup (Setup-NewPC.ps1 Phase 7).
@@ -363,6 +371,10 @@ impl DashboardApp {
             cat_store: true,
             cat_apps: true,
             cat_steam: true,
+            cat_nvidia: false,
+            self_updating: false,
+            self_update_error: crate::self_update::last_failure(),
+            self_update_ready: None,
             status,
             is_running: false,
             run_start: None,
@@ -410,6 +422,7 @@ impl DashboardApp {
             newpc_tweaks: true,
             newpc_toggles: true,
             newpc_drivers: false,
+            newpc_nvidia: true,
             newpc_oosu: false,
             newpc_apps: true,
             newpc_update: true,
@@ -580,6 +593,11 @@ impl DashboardApp {
                     self.drivers = list;
                     self.drivers_loading = false;
                     self.drivers_error = None;
+                }
+                AppEvent::SelfUpdateReady(Ok(ready)) => self.self_update_ready = Some(ready),
+                AppEvent::SelfUpdateReady(Err(error)) => {
+                    self.self_updating = false;
+                    self.self_update_error = Some(error);
                 }
                 AppEvent::UpkeepRelease(result) => {
                     self.upkeep_check_loading = false;
@@ -908,6 +926,10 @@ impl DashboardApp {
     }
 
     fn start_run(&mut self, ctx: &egui::Context, confirmed: bool) {
+        if self.self_updating {
+            self.push_error("Upkeep is updating itself. Run the updates when it opens again.");
+            return;
+        }
         self.reboot = reboot::check_pending_reboot();
         if self.reboot.requires_reboot() && !confirmed {
             self.show_reboot_confirm = true;
@@ -919,7 +941,8 @@ impl DashboardApp {
             || self.cat_feature_update
             || self.cat_store
             || self.cat_apps
-            || self.cat_steam;
+            || self.cat_steam
+            || self.cat_nvidia;
 
         self.status.insert(
             Category::WindowsUpdate,
@@ -998,7 +1021,9 @@ impl DashboardApp {
                     && !self.cat_windows_update
                     && !self.cat_feature_update
                     && !self.cat_store
-                    && !self.cat_steam,
+                    && !self.cat_steam
+                    && !self.cat_nvidia,
+                install_nvidia: self.cat_nvidia,
                 skip_other_apps: !self.run_other_apps,
                 selected_ids: self.selected_update_ids.take(),
                 skip_winupdate: !self.cat_windows_update,
@@ -1482,6 +1507,33 @@ fn open_windows_target(target: &str) {
     let _ = cmd.spawn();
 }
 
+/// The one-click "Update now" button; true when clicked.
+fn draw_self_update_button(ui: &mut egui::Ui, pt: bool, updating: bool, running: bool) -> bool {
+    if updating {
+        ui.spinner();
+        ui.label(if pt {
+            "Baixando. O Upkeep fecha e abre de novo sozinho."
+        } else {
+            "Downloading. Upkeep closes and opens again by itself."
+        });
+        return false;
+    }
+    ui.add_enabled(
+        !running,
+        egui::Button::new(
+            egui::RichText::new(if pt { "Atualizar agora" } else { "Update now" })
+                .color(theme::on_accent()),
+        )
+        .fill(theme::accent_green()),
+    )
+    .on_disabled_hover_text(if pt {
+        "Disponível quando a execução terminar."
+    } else {
+        "Available when the run ends."
+    })
+    .clicked()
+}
+
 fn spawn_detached(path: &Path, args: &[&str]) -> std::io::Result<()> {
     let mut cmd = Command::new(path);
     cmd.args(args);
@@ -1535,6 +1587,7 @@ impl DashboardApp {
         theme::sync(ctx);
         self.track_ui_scale(ctx);
         self.drain_events();
+        self.apply_self_update(ctx);
         if !self.upkeep_check_started && self.root.is_some() {
             self.check_upkeep_release(ctx);
         }
@@ -1683,6 +1736,7 @@ impl DashboardApp {
 
     fn draw_upkeep_release(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let pt = self.lang == Lang::PtBr;
+        let mut start_update = None;
         ui.set_max_width((ctx.screen_rect().width() - 32.0).clamp(160.0, 360.0));
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
         ui.strong(format!("Upkeep {}", env!("CARGO_PKG_VERSION")));
@@ -1712,12 +1766,11 @@ impl DashboardApp {
                                 format!("New version available: {}", release.version)
                             },
                         );
+                        start_update =
+                            draw_self_update_button(ui, pt, self.self_updating, self.is_running)
+                                .then(|| release.version.clone());
                         ui.hyperlink_to(
-                            if pt {
-                                "Ver novidades e baixar"
-                            } else {
-                                "View release and download"
-                            },
+                            if pt { "Ver novidades" } else { "What's new" },
                             &release.url,
                         );
                     }
@@ -1785,6 +1838,52 @@ impl DashboardApp {
             },
             crate::self_update::RELEASES_URL,
         );
+        if let Some(version) = start_update {
+            self.start_self_update(version, ctx);
+        }
+    }
+
+    /// Downloads and checks the new version in the background; the window
+    /// closes only once the file is ready (AppEvent::SelfUpdateReady).
+    fn start_self_update(&mut self, version: String, ctx: &egui::Context) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        if self.self_updating || self.is_running {
+            return;
+        }
+        self.self_updating = true;
+        self.self_update_error = None;
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = crate::self_update::prepare(&root, &version);
+            let _ = tx.send(AppEvent::SelfUpdateReady(result));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Starts the installer step and closes the window for it. Not while a
+    /// run is going: its files would be replaced under it.
+    fn apply_self_update(&mut self, ctx: &egui::Context) {
+        let Some(ready) = self.self_update_ready.take() else {
+            return;
+        };
+        let result = match &self.root {
+            _ if self.is_running => {
+                Err("An update run started meanwhile. Try again when it ends.".to_string())
+            }
+            Some(root) => crate::self_update::apply(root, &ready),
+            None => Err("Upkeep's folder was not found.".to_string()),
+        };
+        match result {
+            Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Err(error) => {
+                crate::self_update::discard(&ready);
+                self.self_updating = false;
+                self.self_update_error = Some(error);
+            }
+        }
     }
 
     fn draw_top_banner(&mut self, ctx: &egui::Context) {
@@ -1792,6 +1891,7 @@ impl DashboardApp {
         let mut selected_lang: Option<&str> = None;
         let mut selected_theme: Option<ThemeChoice> = None;
         let mut selected_scale: Option<f32> = None;
+        let mut start_update: Option<String> = None;
 
         let header = egui::Frame::new()
             .fill(theme::header_bg())
@@ -1940,16 +2040,36 @@ impl DashboardApp {
                                     format!("Upkeep {} available", release.version)
                                 },
                             );
+                            start_update = draw_self_update_button(
+                                ui,
+                                self.lang == Lang::PtBr,
+                                self.self_updating,
+                                self.is_running,
+                            )
+                            .then(|| release.version.clone());
                             ui.hyperlink_to(
                                 if self.lang == Lang::PtBr {
-                                    "Ver release"
+                                    "Novidades"
                                 } else {
-                                    "View release"
+                                    "What's new"
                                 },
                                 &release.url,
                             );
                         });
                     }
+                }
+                if let Some(error) = &self.self_update_error {
+                    ui.colored_label(
+                        theme::warn_amber(),
+                        if self.lang == Lang::PtBr {
+                            format!("O Upkeep não foi atualizado: {error}")
+                        } else {
+                            format!("Upkeep was not updated: {error}")
+                        },
+                    );
+                }
+                if let Some(version) = start_update {
+                    self.start_self_update(version, ctx);
                 }
                 if let Some(err) = &self.startup_error {
                     egui::Frame::new()
@@ -2311,6 +2431,7 @@ impl DashboardApp {
             plan.store,
             plan.steam,
             plan.other_apps,
+            plan.nvidia,
         ]);
         let response = egui::Modal::new(egui::Id::new("confirm_updates")).show(ctx, |ui| {
             let screen = ctx.screen_rect();
@@ -2318,7 +2439,7 @@ impl DashboardApp {
             ui.set_width((screen.width() - 48.0).clamp(180.0, 760.0));
             ui.heading(if pt { "Confirmar atualizações" } else { "Confirm updates" });
             let count = plan.selected_ids().len();
-            let categories = [plan.windows, plan.feature, plan.store, plan.steam, plan.other_apps]
+            let categories = [plan.windows, plan.feature, plan.store, plan.steam, plan.other_apps, plan.nvidia]
                 .into_iter().filter(|selected| *selected).count();
             ui.label(if pt {
                 format!("{count} apps WinGet · {categories} categorias")
@@ -2479,6 +2600,12 @@ impl DashboardApp {
                         if offered[2] { ui.checkbox(&mut plan.store, "Microsoft Store"); }
                         if offered[3] { ui.checkbox(&mut plan.steam, if pt { "Steam e jogos" } else { "Steam and games" }); }
                         if offered[4] { ui.checkbox(&mut plan.other_apps, if pt { "Ferramentas de desenvolvimento e outros atualizadores" } else { "Developer tools and other updaters" }); }
+                        if offered[5] {
+                            ui.checkbox(&mut plan.nvidia, if pt { "Driver NVIDIA" } else { "NVIDIA driver" });
+                            if plan.nvidia {
+                                ui.colored_label(theme::warn_amber(), if pt { "A tela pode ficar preta por um momento, e pode ser preciso reiniciar." } else { "The screen can go blank for a moment, and a restart can be needed." });
+                            }
+                        }
                         if plan.other_apps {
                             ui.label(if pt { "Chocolatey, Topgrade, JDownloader e launchers podem atualizar apps além da lista WinGet, inclusive apps desmarcados acima." } else { "Chocolatey, Topgrade, JDownloader and launchers can update apps outside the WinGet list, including apps unchecked above." });
                         }
@@ -2531,6 +2658,7 @@ impl DashboardApp {
             self.cat_feature_update = plan.feature;
             self.cat_store = plan.store;
             self.cat_steam = plan.steam;
+            self.cat_nvidia = plan.nvidia;
             self.run_other_apps = plan.other_apps;
             self.updates_checked = false;
             self.start_run(ctx, false);
@@ -2608,6 +2736,7 @@ impl DashboardApp {
                     + usize::from(self.cat_store)
                     + usize::from(self.cat_steam)
                     + usize::from(self.cat_feature_update)
+                    + usize::from(self.cat_nvidia)
                     + usize::from(self.run_other_apps);
                 if self.updates_checked {
                     ui.add_space(10.0);
@@ -2655,6 +2784,7 @@ impl DashboardApp {
                             feature: self.cat_feature_update,
                             store: self.cat_store,
                             steam: self.cat_steam,
+                            nvidia: self.cat_nvidia,
                             other_apps: self.run_other_apps,
                             ..Default::default()
                         });
@@ -2722,6 +2852,7 @@ impl DashboardApp {
                                 feature: self.cat_feature_update,
                                 store: self.cat_store,
                                 steam: self.cat_steam,
+                                nvidia: self.cat_nvidia,
                                 other_apps: self.run_other_apps,
                                 loading: true,
                                 ..Default::default()
@@ -2758,6 +2889,7 @@ impl DashboardApp {
                 );
                 ui.add_space(4.0);
                 if crate::USER_MODE {
+                    self.cat_nvidia = false;
                     self.cat_windows_update = false;
                     self.cat_feature_update = false;
                     ui.label(egui::RichText::new(if pt { "Versão portátil, sem direitos de administrador: Windows Update, Chocolatey, apps instalados para todos os usuários e serviços ficam de fora." } else { "Portable version, no administrator rights: Windows Update, Chocolatey, apps installed for all users and services are left out." }).color(theme::subtle_text()));
@@ -2815,6 +2947,19 @@ impl DashboardApp {
                     },
                     None,
                 );
+                ui.add_enabled_ui(!crate::USER_MODE, |ui| {
+                    source_row(
+                        ui,
+                        &mut self.cat_nvidia,
+                        if pt { "Driver NVIDIA" } else { "NVIDIA driver" },
+                        if pt {
+                            "Só o driver e o áudio, sem o NVIDIA App. Baixa cerca de 1 GB; a tela pode piscar. Ignorado sem placa NVIDIA."
+                        } else {
+                            "Driver and audio only, without the NVIDIA App. Downloads about 1 GB; the screen can flicker. Skipped without an NVIDIA card."
+                        },
+                        None,
+                    );
+                });
                 source_row(
                     ui,
                     &mut self.run_other_apps,
@@ -4171,6 +4316,13 @@ impl DashboardApp {
                 t.setup_drivers_desc,
                 |_| {},
             );
+            explained_phase(
+                ui,
+                &mut self.newpc_nvidia,
+                t.setup_nvidia_title,
+                t.setup_nvidia_desc,
+                |_| {},
+            );
             let oosu_auto = &mut self.opt_oosu_auto;
             explained_phase(
                 ui,
@@ -4249,6 +4401,7 @@ impl DashboardApp {
                 || self.newpc_tweaks
                 || self.newpc_toggles
                 || self.newpc_drivers
+                || self.newpc_nvidia
                 || self.newpc_oosu
                 || self.newpc_apps
                 || self.newpc_update;
@@ -4482,6 +4635,9 @@ impl DashboardApp {
         if self.newpc_drivers {
             cmd.arg("-InstallDrivers");
         }
+        if self.newpc_nvidia {
+            cmd.arg("-InstallNvidia");
+        }
         if !self.newpc_restore {
             cmd.arg("-SkipRestorePoint");
         }
@@ -4525,7 +4681,7 @@ impl DashboardApp {
         let mut cmd = Command::new("powershell.exe");
         cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]);
         cmd.arg(&script);
-        cmd.args(["-SkipDrivers", "-SkipApps"]);
+        cmd.args(["-SkipDrivers", "-SkipApps", "-SkipUpdate"]);
         if self.opt_oosu {
             cmd.args(["-Oosu", "-OosuMode"]);
             cmd.arg(if self.opt_oosu_auto { "auto" } else { "manual" });
