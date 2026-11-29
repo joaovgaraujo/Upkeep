@@ -107,6 +107,7 @@ mod tests {
         for (published, current, expected) in [
             ("v1.10.0", "1.9.9", Ordering::Greater),
             ("v1.9.10", "1.9.9", Ordering::Greater),
+            ("v1.9.11", "1.9.10", Ordering::Greater),
             ("v1.5.8", "1.5.8", Ordering::Equal),
             ("v1.5.3", "1.5.8", Ordering::Less),
         ] {

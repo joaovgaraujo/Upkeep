@@ -182,6 +182,9 @@ needs it. That has consequences worth understanding:
   and the System theme follows Windows' dark setting. The 26H2 option is hidden
   on a PC that already has it. Chocolatey and topgrade leave alone every app
   winget tracks, and winget is found even when its folder is missing from PATH.
+- **New PC setup fixes (1.9.11).** Turning off Smart App Control no longer
+  stops setup, and an app that fails because a restart is pending is
+  installed after the restart.
 - **New PC setup updates everything (1.9.10).** It ends with a full update and
   turns more on by default, such as dark mode, less telemetry and fewer
   preinstalled apps. Each one can be unticked. The version without

@@ -183,6 +183,9 @@ vale entender:
   num PC que já está nela. O Chocolatey e o topgrade deixam em paz todo app que
   o winget acompanha, e o winget é encontrado mesmo quando a pasta dele falta no
   PATH.
+- **Correções no PC novo (1.9.11).** Desligar o Smart App Control não para mais
+  a configuração, e um app que falha porque há uma reinicialização pendente é
+  instalado depois dela.
 - **O PC novo atualiza tudo (1.9.10).** A configuração termina com uma
   atualização completa e liga mais coisas por padrão, como modo escuro, menos
   telemetria e menos apps pré-instalados. Cada uma pode ser desmarcada. A
