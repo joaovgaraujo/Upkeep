@@ -60,6 +60,26 @@ Describe 'Engine lock recovery without running updates' {
         { Invoke-EngineLock Acquire $lockPath $caller } | Should -Throw '*CIM unavailable*'
         Test-Path "$lockPath\owner.json" | Should -BeFalse
     }
+    It 'asks again when Windows cancels the process query' {
+        $script:asked = 0
+        Invoke-WithCimRetry -DelayMs 1 {
+            $script:asked++
+            if ($script:asked -lt 3) { throw [Microsoft.Management.Infrastructure.CimException]::new('Call cancelled') }
+            7
+        } | Should -Be 7
+        $script:asked | Should -Be 3
+    }
+    It 'stays closed, with advice, when Windows never answers' {
+        $script:asked = 0
+        { Invoke-WithCimRetry -Attempts 3 -DelayMs 1 { $script:asked++; throw [Microsoft.Management.Infrastructure.CimException]::new('Call cancelled') } } |
+            Should -Throw '*Call cancelled*Try again in a few minutes*'
+        $script:asked | Should -Be 3
+    }
+    It 'does not repeat other errors' {
+        $script:asked = 0
+        { Invoke-WithCimRetry -DelayMs 1 { $script:asked++; throw 'other' } } | Should -Throw '*other*'
+        $script:asked | Should -Be 1
+    }
     It 'works through cmd.exe, rejects a second live caller, and recovers after the first exits without releasing' {
         $case = Join-Path $TestDrive "handoff with space's"
         New-Item $case -ItemType Directory | Out-Null

@@ -839,6 +839,39 @@ function Add-ManualUpdate {
     }
     Write-Host "[winget]   $Id : needs a manual update ($Reason) - listed at the end of the run."
 }
+# Lists a failure this PC can't fix, or only once a program is closed, for a
+# manual update. $false when the failure is something else.
+function Add-KnownBlock {
+    param([string]$Id, [int]$ExitCode, [string]$Output)
+    # 0x8A150011: the publisher replaced the file after winget recorded its
+    # SHA-256 (Thorium, 2026-12-13: winget's record was made at 05:59 UTC, the
+    # file was replaced at 13:24). The check is never skipped.
+    if ($ExitCode -eq -1978335215) {
+        Add-ManualUpdate -Id $Id -Reason "the publisher's file is not the one winget checked (its SHA-256 differs), so it was not installed" `
+            -Fix 'Nothing to fix on this PC. It installs on a later run, once winget has checked the new file.'
+        return $true
+    }
+    # A portable package's exe can't be replaced while it runs (uv started by
+    # MCP servers, 2026-12-11 and -12).
+    $locked = [regex]::Match($Output, 'remove: [^"\r\n]*"([^"\r\n]+)"').Groups[1].Value
+    if ($locked) {
+        $users = @(Get-FolderProcesses -Folder (Split-Path $locked))
+        if ($users.Count) {
+            Add-ManualUpdate -Id $Id -Reason "it is in use by $(Format-ProcessCounts $users)" `
+                -Fix "Close the programs that started it (for uv: MCP servers and notebooks), then run: winget upgrade --id $Id -e"
+            return $true
+        }
+    }
+    # OBS's installer: 5 = OBS is running, 6 = another program has its virtual
+    # camera or capture files open (mp-installer.nsi in obsproject/bouf).
+    if ($Id -eq 'OBSProject.OBSStudio' -and $ExitCode -eq -1978335226 -and $Output -match '(?m):\s*([56])\s*$') {
+        $why = if ($Matches[1] -eq '5') { 'OBS is running' } else { "another program is using OBS's virtual camera or capture files" }
+        Add-ManualUpdate -Id $Id -Reason $why `
+            -Fix "Close OBS, and apps that use a camera or that OBS records (browsers, Discord, games), then run: winget upgrade --id $Id -e"
+        return $true
+    }
+    $false
+}
 # Packages whose installer returned success while Windows kept listing the old
 # version, recorded as id -> the version winget offered. Logitech G HUB does
 # this every run: its bootstrapper exits 0 and the ARP version never moves, so
@@ -1102,6 +1135,7 @@ foreach ($id in $stuck) {
                     Write-Host "[winget]   $id : upgraded unelevated."
                     continue
                 }
+                if ($deelev.Status -ne 'TimedOut' -and (Add-KnownBlock -Id $id -ExitCode $code -Output $res)) { continue }
                 Write-Host "[winget]   $id : $($deelev.Status) - $res"
             }
         }
@@ -1161,6 +1195,8 @@ foreach ($id in $stuck) {
             continue
         }
     }
+
+    if ($code -ne 0 -and (Add-KnownBlock -Id $id -ExitCode $code -Output $res)) { continue }
 
     # 0x80190193 / 0x80190194: the publisher's server refuses the download
     # (Intel XTU, 403 on 2026-11-15, from any client). Nothing on this PC can

@@ -144,3 +144,37 @@ Describe 'G HUB updater step' {
         $out | Should -Match 'not installed'
     }
 }
+
+Describe 'GitHub calls in the skills step have a time limit' {
+    BeforeAll {
+        $ast = [Management.Automation.Language.Parser]::ParseFile("$repoRoot\steps\Update-AgentSkills.ps1", [ref]$null, [ref]$null)
+        $fn = $ast.Find({ $args[0] -is [Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq 'Invoke-Gh' }, $true)
+        # A gh.cmd that answers, fails or hangs, run in Windows PowerShell 5.1.
+        $bin = Join-Path $TestDrive 'bin'; New-Item $bin -ItemType Directory | Out-Null
+        Set-Content "$bin\gh.cmd" '@echo off', 'if "%1"=="hang" ping -n 60 127.0.0.1 >nul', 'if "%1"=="fail" (echo rate limit 1>&2 & exit /b 1)', 'echo got %*' -Encoding Ascii
+        function Invoke-FakeGh([string]$Call) {
+            Set-Content "$TestDrive\gh.ps1" "`$env:Path = '$bin;' + `$env:Path`n$($fn.Extent.Text)`n`$r = $Call; ConvertTo-Json `$r" -Encoding UTF8
+            & $windowsPowerShell -NoProfile -ExecutionPolicy Bypass -File "$TestDrive\gh.ps1" | Out-String | ConvertFrom-Json
+        }
+    }
+    It 'returns the answer' {
+        $r = Invoke-FakeGh "Invoke-Gh @('skill', 'search', 'x')"
+        $r.ExitCode | Should -Be 0
+        $r.Output | Should -Match 'got skill search x'
+    }
+    It 'returns a failure with its reason' {
+        $r = Invoke-FakeGh "Invoke-Gh @('fail')"
+        $r.ExitCode | Should -Be 1
+        $r.Error | Should -Match 'rate limit'
+    }
+    It 'stops a call that never answers' {
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        $r = Invoke-FakeGh "Invoke-Gh @('hang') -TimeoutSec 2"
+        $watch.Elapsed.TotalSeconds | Should -BeLessThan 30
+        $r.ExitCode | Should -Be 124
+        $r.Error | Should -Match 'no answer from GitHub in 2 seconds'
+    }
+    It 'is the only way the step calls gh' {
+        Get-Content "$repoRoot\steps\Update-AgentSkills.ps1" -Raw | Should -Not -Match '& gh '
+    }
+}

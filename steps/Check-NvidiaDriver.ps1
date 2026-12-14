@@ -65,12 +65,12 @@ if ($Install) {
     Write-Log "[nvidia] Driver install failed (exit $code)."
     exit 1
 }
-Write-Log "[nvidia] Driver update available: $installed -> $newest ($($gpu.Name)). Open NVCleanstall to install it without the extras."
+Write-Log "[nvidia] Driver update available: $installed -> $newest ($($gpu.Name)). Tick NVIDIA driver on the Update page to install it."
 New-Item -ItemType Directory -Path $reportDir -Force | Out-Null
 ConvertTo-Json -Depth 3 -InputObject @([pscustomobject]@{
         Source = 'nvidia'; Id = 'NVIDIA driver'; Name = "NVIDIA driver ($($gpu.Name))"
         Current = $installed; Available = $newest
-        Reason = 'Upkeep does not install GPU drivers on its own: the screen goes blank and it can need a restart'
-        Fix = 'Open NVCleanstall (Tools > Drivers, or the button under the results), or use "Clean NVIDIA driver update" there.'
+        Reason = 'a graphics driver is installed only when you tick it: the screen can go blank for a moment, and a restart can be needed'
+        Fix = 'Tick "NVIDIA driver" on the Update page and run the update, or open NVCleanstall (Tools > Drivers, or the button under the results).'
     }) | Set-Content -LiteralPath $manualPath -Encoding UTF8
 exit 0

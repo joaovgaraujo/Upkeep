@@ -183,6 +183,10 @@ vale entender:
   num PC que já está nela. O Chocolatey e o topgrade deixam em paz todo app que
   o winget acompanha, e o winget é encontrado mesmo quando a pasta dele falta no
   PATH.
+- **Menos erros falsos (1.9.13).** Funciona com o topgrade 18. O RustDesk volta a atualizar depois do novo
+  certificado dele, uma consulta ao GitHub que nunca responde não segura mais a
+  execução, e uma atualização barrada pelo fornecedor ou por um programa em uso
+  aparece como atualização manual, com o motivo, em vez de falhar o winget.
 - **Atualização do Upkeep com um clique, driver NVIDIA (1.9.12).** "Atualizar
   agora" baixa o novo Upkeep, confere o SHA-256, instala e abre de novo. O PC
   novo instala o driver NVIDIA mais recente sem o NVIDIA App (dá para

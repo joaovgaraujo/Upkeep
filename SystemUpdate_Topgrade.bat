@@ -280,10 +280,11 @@ echo [setup] Writing topgrade config...
     echo.
     echo [misc]
     echo assume_yes = true
-    echo no_retry = true
+    rem topgrade 18 removed no_retry and skip_notify; these names work since 17.0.
+    echo ask_retry = false
     echo cleanup = true
     echo set_title = false
-    echo skip_notify = true
+    echo notify_end = "never"
     rem ollama is disabled: it "ollama pull"s every LOCAL model to refresh it,
     rem sequentially, with no way to filter which ones. On a machine with many
     rem multi-GB models this can run for a very long time and looks like a

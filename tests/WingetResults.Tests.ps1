@@ -2,7 +2,7 @@ BeforeAll {
     $repoRoot = Split-Path $PSScriptRoot -Parent
     $windowsPowerShell = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
     function Invoke-FakeWinget {
-        param([ValidateSet('inventory-error','bulk-error','pending','recovered','current','localized','retry','selected','ignored','empty-selection','inventory','nonadmin','nonadmin-timeout','tight','unknown-installed','portable-lost','tech-mismatch','edge','winget-itself','git-in-use','success-pending','noop-known','battlenet','restart-pending','parallel','busy','prefetch','prefetch-stuck','tight-source','download-403','pwsh-msix')][string]$Scenario)
+        param([ValidateSet('inventory-error','bulk-error','pending','recovered','current','localized','retry','selected','ignored','empty-selection','inventory','nonadmin','nonadmin-timeout','tight','unknown-installed','portable-lost','tech-mismatch','edge','winget-itself','git-in-use','success-pending','noop-known','battlenet','restart-pending','parallel','busy','prefetch','prefetch-stuck','tight-source','download-403','pwsh-msix','hash-mismatch','obs-in-use','nonadmin-locked','nonadmin-denied')][string]$Scenario)
         $case = Join-Path $TestDrive ([guid]::NewGuid().ToString())
         New-Item $case -ItemType Directory | Out-Null
         Copy-Item "$repoRoot\steps\Update-WingetApps.ps1", "$repoRoot\steps\Deelevate.ps1", "$repoRoot\steps\InUse.ps1" $case
@@ -13,6 +13,9 @@ function Invoke-Deelevated {
     param($Command)
     Add-Content "$PSScriptRoot\calls.txt" 'NORMAL_USER_RETRY'
     if ($env:UPKEEP_FIXTURE_TIMEOUT -eq '1') { return [pscustomobject]@{ Status='TimedOut'; ExitCode=1; Output='may still be running' } }
+    if ($env:UPKEEP_FIXTURE_LOCKED -eq '1') {
+        return [pscustomobject]@{ Status='Completed'; ExitCode=-1978335229; Output="Starting package install...`r`nAn unexpected error occurred while executing the command:`r`nremove: Access is denied.: `"$env:LOCALAPPDATA\Packages\uv\uv.exe`"`r`nInstaller failed with exit code: 0x8a150003 : Executing command failed" }
+    }
     $global:normalUpdated = $true
     [pscustomobject]@{ Status='Completed'; ExitCode=0; Output='updated as normal user' }
 }
@@ -25,6 +28,7 @@ $global:scan = 0
 $global:normalUpdated = $false
 $env:UPKEEP_PREFETCH_STALL_SEC = '3'
 $env:UPKEEP_FIXTURE_TIMEOUT = if ('SCENARIO' -eq 'nonadmin-timeout') { '1' } else { '0' }
+$env:UPKEEP_FIXTURE_LOCKED = if ('SCENARIO' -in @('nonadmin-locked','nonadmin-denied')) { '1' } else { '0' }
 Remove-Item Env:UPKEEP_SELECTED_IDS -ErrorAction SilentlyContinue
 function winget {
     # Downloads and lanes call this from several runspaces at once: retry on a locked log.
@@ -66,6 +70,8 @@ function winget {
     if ($args -contains '--id' -and 'SCENARIO' -eq 'success-pending') { return }
     if ($args -contains '--id' -and 'SCENARIO' -eq 'restart-pending') { 'Successfully installed. Restart the application to complete the upgrade.'; return }
     if ($args -contains '--id' -and 'SCENARIO' -eq 'download-403') { $global:LASTEXITCODE = -2145844845; 'Download request status is not success.'; '0x80190193 : Forbidden (403).'; return }
+    if ($args -contains '--id' -and 'SCENARIO' -eq 'hash-mismatch') { $global:LASTEXITCODE = -1978335215; 'Installer hash does not match; this cannot be overridden when running as admin'; return }
+    if ($args -contains '--id' -and 'SCENARIO' -eq 'obs-in-use') { $global:LASTEXITCODE = -1978335226; 'Installer failed with exit code: 6'; return }
     if ($args -contains '--id' -and 'SCENARIO' -eq 'pwsh-msix') { $global:LASTEXITCODE = -1978335212; 'No installed package found matching input criteria.'; return }
     if ($args -contains '--id' -and 'SCENARIO' -eq 'tech-mismatch') { $global:LASTEXITCODE = -1978335090; 'The install technology of the newer version specified is different from the current version installed.'; return }
     # App Installer upgrades fine, but winget keeps listing the old version.
@@ -113,6 +119,7 @@ function winget {
     if ('SCENARIO' -eq 'edge') { '{0,-20}{1,-35}{2,-15}{3,-15}winget' -f 'Microsoft Edge','Microsoft.Edge','154.0.1','154.0.2'; ''; return }
     if ('SCENARIO' -eq 'battlenet') { '{0,-20}{1,-35}{2,-15}{3,-15}winget' -f 'Battle.net','Blizzard.BattleNet','Unknown','2.0.0.4232'; ''; return }
     if ('SCENARIO' -eq 'pwsh-msix') { '{0,-20}{1,-35}{2,-15}{3,-15}winget' -f 'PowerShell','Microsoft.PowerShell','7.6.10.0','7.7.0.0'; ''; return }
+    if ('SCENARIO' -eq 'obs-in-use') { '{0,-20}{1,-35}{2,-15}{3,-15}winget' -f 'OBS Studio','OBSProject.OBSStudio','33.0.1','33.0.3'; ''; return }
     if ('SCENARIO' -eq 'git-in-use') { '{0,-20}{1,-35}{2,-15}{3,-15}winget' -f 'Git','Git.Git','2.56.0','2.56.0.3'; ''; return }
     '{0,-20}{1,-35}{2,-15}{3,-15}winget' -f 'Fixture','Fixture.App','1','2'
     if ('SCENARIO' -in @('retry','selected','ignored','empty-selection','inventory','parallel','busy','prefetch','prefetch-stuck')) { '{0,-20}{1,-35}{2,-15}{3,-15}winget' -f 'Other','Fixture.Other','1','2' }
@@ -123,6 +130,7 @@ if ('SCENARIO' -in @('inventory','tight-source')) { &"$PSScriptRoot\Update-Winge
 # A Git Bash process running from wherever Git is installed on this machine.
 function Get-CimInstance {
     if ($args[0] -ne 'Win32_Process') { return CimCmdlets\Get-CimInstance @args }
+    if ('SCENARIO' -eq 'nonadmin-locked') { return @(1..3 | ForEach-Object { [pscustomobject]@{ Name = 'uv.exe'; ProcessId = $_; ExecutablePath = "$env:LOCALAPPDATA\Packages\uv\uv.exe" } }) }
     if ('SCENARIO' -ne 'git-in-use') { return @() }
     $g = (Get-ItemProperty 'HKLM:\SOFTWARE\GitForWindows' -ErrorAction SilentlyContinue).InstallPath
     if (-not $g) { $g = Join-Path $env:ProgramFiles 'Git' }
@@ -405,6 +413,31 @@ Describe 'PowerShell 7.7 and broken download links' {
         $r.Calls | Should -Match 'MOVE_PWSH'
         $r.Code | Should -Be 0
         $r.Failed.Count | Should -Be 0
+    }
+    It 'lists a file the publisher replaced, and never skips the hash check' {
+        $r = Invoke-FakeWinget hash-mismatch
+        $r.Code | Should -Be 3
+        $r.Manual[0].Id | Should -Be 'Fixture.App'
+        $r.Manual[0].Reason | Should -Match 'SHA-256 differs'
+        $r.Output | Should -Not -Match '\[error\]'
+        $r.Calls | Should -Not -Match 'ignore-security-hash|--force'
+    }
+    It 'says what keeps OBS from updating' {
+        $r = Invoke-FakeWinget obs-in-use
+        $r.Code | Should -Be 3
+        $r.Manual[0].Reason | Should -Match 'virtual camera'
+        $r.Output | Should -Not -Match '\[error\]'
+    }
+    It 'lists a portable app that is running, with the programs using it' {
+        $r = Invoke-FakeWinget nonadmin-locked
+        $r.Code | Should -Be 3
+        $r.Manual[0].Reason | Should -Be 'it is in use by uv.exe x3'
+        $r.Output | Should -Not -Match '\[error\]'
+    }
+    It 'keeps a refused file that nothing is using as an error' {
+        $r = Invoke-FakeWinget nonadmin-denied
+        $r.Code | Should -Be 1
+        $r.Manual.Count | Should -Be 0
     }
     It 'lists a download the publisher refuses (403) as a manual update, not an error' {
         $r = Invoke-FakeWinget download-403

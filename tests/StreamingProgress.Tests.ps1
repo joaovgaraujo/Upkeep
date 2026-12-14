@@ -158,3 +158,28 @@ Describe 'Client worker output streams while the worker runs' {
         $text | Should -Match '\[clients\] STORE: ok \(after'
     }
 }
+
+Describe 'topgrade settings it cannot read' {
+    It 'does not run topgrade when it rejects the config' {
+        # A fake topgrade that rejects the config, as topgrade 18 did with no_retry.
+        $fake = Join-Path $TestDrive 'strict-topgrade.cmd'
+        $ran = Join-Path $TestDrive 'ran.txt'
+        Set-Content $fake -Encoding Ascii -Value @(
+            '@echo off'
+            'echo %* | findstr /c:"--dry-run" >nul && (echo ERROR Failed to deserialize x.toml: TOML parse error at line 6, column 1 & echo unknown field `no_retry`, expected one of `ask_retry` & exit /b 0)'
+            "echo ran > `"$ran`""
+        )
+        $conf = Join-Path $TestDrive 'tg.toml'; Set-Content $conf "[misc]`nno_retry = true"
+        $log = Join-Path $TestDrive 'strict.log'
+        $proc = Start-Step "$repoRoot\steps\Invoke-Topgrade.ps1" @('-ConfigPath', "`"$conf`"", '-LogFile', "`"$log`"", '-Executable', "`"$fake`"")
+        $proc.WaitForExit(60000) | Should -BeTrue
+        $proc.ExitCode | Should -Be 1
+        Test-Path $ran | Should -BeFalse
+        Get-Content $log -Raw | Should -Match "Not run: .*unknown field ``no_retry``"
+    }
+    It 'writes only settings topgrade 17 and 18 both read' {
+        $bat = Get-Content "$repoRoot\SystemUpdate_Topgrade.bat" -Raw
+        $bat | Should -Not -Match 'echo (no_retry|skip_notify|no_self_update)'
+        $bat | Should -Match 'echo ask_retry = false'
+    }
+}

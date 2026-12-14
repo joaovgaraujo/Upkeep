@@ -53,6 +53,20 @@ function Invoke-EngineLock {
     return 0
 }
 
+# Windows can cancel a process query while it is busy ("Call cancelled",
+# 2026-12-09: two starts refused in 16 seconds, the next one worked). Asking
+# again is safe; without an answer the update still does not start.
+function Invoke-WithCimRetry {
+    param([scriptblock]$Script, [int]$Attempts = 5, [int]$DelayMs = 3000)
+    for ($i = 1; ; $i++) {
+        try { return (& $Script) }
+        catch [Microsoft.Management.Infrastructure.CimException] {
+            if ($i -ge $Attempts) { throw "Windows did not answer which programs are running ($("$($_.Exception.Message)".Trim())). Try again in a few minutes, or restart the PC." }
+            Start-Sleep -Milliseconds $DelayMs
+        }
+    }
+}
+
 if ($MyInvocation.InvocationName -ne '.') {
     $ErrorActionPreference = 'Stop'
     $mutex = $null
@@ -63,10 +77,12 @@ if ($MyInvocation.InvocationName -ne '.') {
         try { $held = $mutex.WaitOne(30000) }
         catch [System.Threading.AbandonedMutexException] { $held = $true }
         if (-not $held) { throw 'Timed out checking update ownership. Try again shortly.' }
-        $helper = Get-CimInstance Win32_Process -Filter "ProcessId = $PID"
-        $caller = Get-CimInstance Win32_Process -Filter "ProcessId = $($helper.ParentProcessId)"
-        if (-not $caller -or $caller.Name -ne 'cmd.exe') { throw 'The lock helper must be called by the batch engine.' }
-        $code = Invoke-EngineLock -Action $Action -LockDirectory $LockDirectory -Caller $caller
+        $code = Invoke-WithCimRetry {
+            $helper = Get-CimInstance Win32_Process -Filter "ProcessId = $PID" -ErrorAction Stop
+            $caller = Get-CimInstance Win32_Process -Filter "ProcessId = $($helper.ParentProcessId)" -ErrorAction Stop
+            if (-not $caller -or $caller.Name -ne 'cmd.exe') { throw 'The lock helper must be called by the batch engine.' }
+            Invoke-EngineLock -Action $Action -LockDirectory $LockDirectory -Caller $caller
+        }
     } catch {
         Write-Host "[guard] Could not $($Action.ToLower()) the update lock: $($_.Exception.Message)"
     } finally {

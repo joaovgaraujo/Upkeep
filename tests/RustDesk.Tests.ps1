@@ -58,3 +58,27 @@ Describe 'RustDesk updater (fake install and release)' {
         $r.Output | Should -Match 'no x86_64 \.exe installer'
     }
 }
+
+Describe 'RustDesk publisher check' {
+    BeforeAll {
+        $ast = [Management.Automation.Language.Parser]::ParseFile("$repoRoot\steps\Update-RustDesk.ps1", [ref]$null, [ref]$null)
+        $fn = $ast.Find({ $args[0] -is [Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq 'Test-SamePublisher' }, $true)
+        . ([scriptblock]::Create($fn.Extent.Text))
+        # The real subjects of 1.5.3 and 1.5.4.
+        $old = 'CN=PURSLANE, O=PURSLANE, S=North West, C=SG, OID.2.5.4.15=Business Entity, OID.1.3.6.1.4.1.311.60.2.1.3=SG, SERIALNUMBER=53481265A'
+        $new = 'CN=Purslane, O=Purslane, L=Singapore, C=SG, SERIALNUMBER=53481265A, OID.2.5.4.15=Private Organization, OID.1.3.6.1.4.1.311.60.2.1.3=SG'
+    }
+    It 'accepts the same company with a new certificate' {
+        Test-SamePublisher $old $new | Should -BeTrue
+        Test-SamePublisher $new $new | Should -BeTrue
+    }
+    It 'refuses another number, country or name, and certificates without a number' {
+        Test-SamePublisher $old $new.Replace('53481265A', '53481266A') | Should -BeFalse
+        Test-SamePublisher $old $new.Replace('2.1.3=SG', '2.1.3=US') | Should -BeFalse
+        Test-SamePublisher $old $new.Replace('O=Purslane', 'O=Other') | Should -BeFalse
+        Test-SamePublisher $old 'CN=Purslane, O=Purslane, L=Singapore, C=SG' | Should -BeFalse
+        Test-SamePublisher 'CN=A, O=A, C=SG' 'CN=B, O=B, C=SG' | Should -BeFalse
+        # A number written inside another field is not the certificate's number.
+        Test-SamePublisher $old 'CN="x SERIALNUMBER=53481265A", O=Purslane, C=SG, OID.1.3.6.1.4.1.311.60.2.1.3=SG' | Should -BeFalse
+    }
+}

@@ -9,7 +9,7 @@
 
     This step reads the latest release from GitHub, downloads the installer
     of the kind that is installed (.exe or .msi), checks the SHA-256 GitHub
-    publishes for it and its Authenticode signature (same signer as the
+    publishes for it and its Authenticode signature (same company as the
     installed RustDesk.exe), and installs it silently.
 
     The installer also installs and starts the RustDesk service, and starts
@@ -69,6 +69,22 @@ function Get-StartupShortcuts {
     @(foreach ($f in [Environment]::GetFolderPath('CommonStartup'), [Environment]::GetFolderPath('Startup')) {
             Get-ChildItem -LiteralPath $f -Filter '*.lnk' -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '(?i)rustdesk' } | ForEach-Object { $_.FullName }
         })
+}
+# The same company can get a new certificate. RustDesk moved from Sectigo to
+# DigiCert with 1.5.4 (2026-12): "CN=PURSLANE ... S=North West" became
+# "CN=Purslane ... L=Singapore", and comparing the whole text refused every
+# update. The company's registration number and the country it is registered
+# in, which the certificate authority verifies, identify it instead.
+function Test-SamePublisher {
+    param([string]$Installed, [string]$New)
+    if ($Installed -eq $New) { return $true }
+    $ids = @(foreach ($subject in $Installed, $New) {
+            $number = [regex]::Match($subject, '(?:^|,\s*)SERIALNUMBER=([^,]+)').Groups[1].Value.Trim()
+            $country = [regex]::Match($subject, '(?:^|,\s*)OID\.1\.3\.6\.1\.4\.1\.311\.60\.2\.1\.3=([^,]+)').Groups[1].Value.Trim()
+            $name = [regex]::Match($subject, '(?:^|,\s*)O=("[^"]+"|[^,]+)').Groups[1].Value.Trim()
+            if ($number -and $country -and $name) { "$number|$country|$name" } else { '' }
+        })
+    [bool]($ids[0] -and $ids[0] -eq $ids[1])
 }
 function Get-RustDeskProcesses {
     @(Get-CimInstance Win32_Process -Filter "Name = 'rustdesk.exe'" -ErrorAction SilentlyContinue)
@@ -135,7 +151,7 @@ try {
     if ($sig.Status -ne 'Valid') { throw "the installer's signature is not valid ($($sig.Status))" }
     $exe = Join-Path "$($installed.InstallLocation)" 'RustDesk.exe'
     $have = if (Test-Path -LiteralPath $exe) { Get-AuthenticodeSignature -LiteralPath $exe } else { $null }
-    if ($have -and $have.Status -eq 'Valid' -and $have.SignerCertificate.Subject -ne $sig.SignerCertificate.Subject) {
+    if ($have -and $have.Status -eq 'Valid' -and -not (Test-SamePublisher $have.SignerCertificate.Subject $sig.SignerCertificate.Subject)) {
         throw "the installer is signed by '$($sig.SignerCertificate.Subject)', not by the signer of the installed RustDesk"
     }
 

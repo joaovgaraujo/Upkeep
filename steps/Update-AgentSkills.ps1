@@ -107,6 +107,38 @@ function Repair-SkillAccess {
     }
 }
 
+# gh with a time limit. One `gh skill search` never returned and held the run
+# for 30 minutes (2026-12-12). Exit code 124 = stopped at the limit.
+function Invoke-Gh {
+    param([string[]]$GhArgs, [int]$TimeoutSec = 60)
+    $tmp = Join-Path $env:TEMP ('Upkeep_gh_' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    try {
+        $exe = (Get-Command gh -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+        $quoted = $GhArgs | ForEach-Object { if ($_ -match '[\s&]') { "`"$_`"" } else { $_ } }
+        $p = Start-Process -FilePath $exe -ArgumentList $quoted -PassThru -WindowStyle Hidden `
+            -RedirectStandardOutput "$tmp.out" -RedirectStandardError "$tmp.err" -ErrorAction Stop
+        $null = $p.Handle  # makes ExitCode readable after exit (PS 5.1)
+        $code = 124
+        if ($p.WaitForExit($TimeoutSec * 1000)) { $code = $p.ExitCode }
+        else {
+            & taskkill.exe /T /F /PID $p.Id 2>&1 | Out-Null
+            $null = $p.WaitForExit(5000)
+        }
+        $text = foreach ($f in "$tmp.out", "$tmp.err") { "$(Get-Content -LiteralPath $f -Raw -Encoding UTF8 -ErrorAction SilentlyContinue)" }
+        $err = if ($code -eq 124) { "no answer from GitHub in $TimeoutSec seconds" } else { $text[1] }
+        [pscustomobject]@{ ExitCode = $code; Output = $text[0]; Error = $err }
+    } catch {
+        [pscustomobject]@{ ExitCode = 1; Output = ''; Error = $_.Exception.Message }
+    } finally {
+        Remove-Item -LiteralPath "$tmp.out", "$tmp.err" -Force -ErrorAction SilentlyContinue
+    }
+}
+# git gives up on a connection that stalls, and never waits for a password.
+$env:GIT_TERMINAL_PROMPT = '0'
+$env:GIT_HTTP_LOW_SPEED_LIMIT = '1000'
+$env:GIT_HTTP_LOW_SPEED_TIME = '60'
+$env:GH_PROMPT_DISABLED = '1'
+
 # Skills live in the user profile: never write them with an admin token.
 if (-not $Detect -and -not $AsUser -and (Test-Elevated)) {
     Repair-SkillAccess
@@ -393,13 +425,13 @@ foreach ($n in @($names.Keys)) {
             if (Get-GhMetadata $n) { continue }  # topgrade's gh skill step updates it
             if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { Add-Manual $n 'GitHub CLI (gh) is not installed' 'Install it: winget install --id GitHub.cli -e'; continue }
             $bak = Backup-Skill $n
-            $out = & gh skill install $src.repo $src.skill --agent claude-code --scope user --force 2>&1 | Out-String
-            if ($LASTEXITCODE -eq 0 -and (Get-GhMetadata $n)) {
+            $r = Invoke-Gh @('skill', 'install', "$($src.repo)", "$($src.skill)", '--agent', 'claude-code', '--scope', 'user', '--force') -TimeoutSec 180
+            if ($r.ExitCode -eq 0 -and (Get-GhMetadata $n)) {
                 Write-Log "[skills] $($n): now tracked from GitHub $($src.repo) and updated (old copy: $bak)."
                 $changed++
             } else {
-                $last = ("$out" -split "`r?`n" | Where-Object { $_ -match '\S' } | Select-Object -Last 1)
-                Write-Log "[skills] $($n): gh skill install failed (exit $LASTEXITCODE): $last"
+                $last = ("$($r.Output)`n$($r.Error)" -split "`r?`n" | Where-Object { $_ -match '\S' } | Select-Object -Last 1)
+                Write-Log "[skills] $($n): gh skill install failed (exit $($r.ExitCode)): $last"
                 $failed++
             }
         }
@@ -466,8 +498,10 @@ if ($upstreams.Count -and (Get-Command gh -ErrorAction SilentlyContinue)) {
         if ($parts.Count -lt 3) { continue }
         $src = $sources[$n]
         if ($src -and "$($src.type)" -eq 'gh' -and "$($src.repo)" -eq "$($parts[0])/$($parts[1])") { continue }
-        $json = & gh api "repos/$($parts[0])/$($parts[1])/commits?path=$($parts[2])&per_page=1" 2>$null | Out-String
-        if ($LASTEXITCODE -ne 0) { continue }
+        $r = Invoke-Gh @('api', "repos/$($parts[0])/$($parts[1])/commits?path=$($parts[2])&per_page=1")
+        if ($r.ExitCode -eq 124) { Write-Log "[skills] Watched skills: $($r.Error) - checked again next run."; break }
+        if ($r.ExitCode -ne 0) { continue }
+        $json = $r.Output
         $c = @(try { $json | ConvertFrom-Json } catch { }) | Select-Object -First 1
         if (-not $c -or -not $c.sha) { continue }
         $sha = "$($c.sha)"
@@ -495,9 +529,10 @@ if ($noSource.Count -and $script:fetchFailures -eq 0 -and (Get-Command gh -Error
         $prev = $looked[$n]
         if ($prev -and ((Get-Date) - [datetime]$prev.When).TotalDays -lt 7) { $hits = @($prev.Hits) }
         else {
-            $out = & gh skill search $n 2>&1 | Out-String
-            if ($LASTEXITCODE -ne 0) { break }  # rate limit: try the rest next run
-            $hits = @(($out -split "`r?`n") | ForEach-Object {
+            $r = Invoke-Gh @('skill', 'search', $n)
+            if ($r.ExitCode -eq 124) { Write-Log "[skills] Looking up $($n): $($r.Error) - the rest is looked up next run." }
+            if ($r.ExitCode -ne 0) { break }  # rate limit or no answer: try the rest next run
+            $hits = @(($r.Output -split "`r?`n") | ForEach-Object {
                     $f = $_ -split "`t"
                     if ($f.Count -ge 2 -and $f[1].Trim() -eq $n) { $f[0].Trim() }
                 } | Select-Object -First 3)

@@ -39,6 +39,33 @@ param(
 
 . (Join-Path $PSScriptRoot 'Stream-Process.ps1')
 
+# topgrade 18 dropped two settings Upkeep wrote (2026-12). It printed
+# "Failed to deserialize" and ran every step with its defaults, winget and
+# Chocolatey included, which this run updates itself. A dry run of one step
+# reads the config first; a config it can't read stops here.
+if (Test-Path -LiteralPath $ConfigPath) {
+    $check = Join-Path $env:TEMP ('Upkeep_tgcheck_' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    try {
+        $p = Start-Process -FilePath $Executable -ArgumentList @('--config', "`"$ConfigPath`"", '--dry-run', '--only', 'rustup') `
+            -PassThru -WindowStyle Hidden -RedirectStandardOutput "$check.out" -RedirectStandardError "$check.err" -ErrorAction Stop
+        if (-not $p.WaitForExit(60000)) { & taskkill.exe /T /F /PID $p.Id 2>&1 | Out-Null }
+        $said = (Get-Content -LiteralPath "$check.out", "$check.err" -Raw -ErrorAction SilentlyContinue) -join "`n"
+        if ($said -match 'Failed to deserialize|TOML parse error') {
+            $why = ($said -split "`r?`n" | Where-Object { $_ -match 'unknown field' } | Select-Object -First 1)
+            if (-not $why) { $why = ($said -split "`r?`n" | Where-Object { $_ -match 'TOML parse error' } | Select-Object -First 1) }
+            $why = (($why -replace '\x1b\[[0-9;]*m', '') -replace ', expected one of.*$', '').Trim()
+            $msg = "[topgrade] Not run: this topgrade version can't read the settings Upkeep gives it ($why). Running it anyway would repeat steps Upkeep does itself. Update Upkeep to fix this."
+            Write-Host $msg
+            if ($LogFile) { try { Add-Content -LiteralPath $LogFile -Value $msg -Encoding UTF8 } catch {} }
+            exit 1
+        }
+    } catch {
+        # The check itself could not run; topgrade's own run reports the problem.
+    } finally {
+        Remove-Item -LiteralPath "$check.out", "$check.err" -Force -ErrorAction SilentlyContinue
+    }
+}
+
 $arguments = '--config "' + $ConfigPath + '"'
 if ($ExtraArguments) { $arguments = "$arguments $ExtraArguments" }
 $code = Invoke-StreamedProcess -FilePath $Executable -Arguments $arguments -Tag 'topgrade' `

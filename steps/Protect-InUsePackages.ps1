@@ -99,7 +99,8 @@ if (Get-Command uv -ErrorAction SilentlyContinue) {
         }
         # Bounded: if something does need the lock, fail in a minute, not five.
         $env:UV_LOCK_TIMEOUT = '60'
-        $out = uv tool upgrade --all 2>&1 | ForEach-Object { "$_" }
+        $out = uv tool upgrade --all 2>&1 | ForEach-Object { "$_" } |
+            Where-Object { $_ -match '\S' -and $_ -ne 'System.Management.Automation.RemoteException' }
         $code = $LASTEXITCODE
         $out | ForEach-Object { Write-Host "[uv]   $_" }
         if ($code -ne 0) {
