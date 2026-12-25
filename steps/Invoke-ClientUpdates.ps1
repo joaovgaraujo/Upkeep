@@ -10,7 +10,9 @@ param(
     [string]$LogFile,
     # Written at startup as "<pid> <start time>" for the join step to wait on.
     [string]$PidFile,
-    [ValidateRange(1,3)][int]$MaxParallel = 3,
+    # All five at once: G HUB and RustDesk used to queue behind Steam and
+    # JDownloader, and G HUB's wait then ended after everything else.
+    [ValidateRange(1,5)][int]$MaxParallel = 5,
     [ValidateRange(1,7200)][int]$TimeoutSec = 3900,
     [ValidateRange(1,3600)][int]$HeartbeatSec = 300
 )

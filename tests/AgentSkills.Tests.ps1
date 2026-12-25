@@ -26,12 +26,25 @@ BeforeAll {
         $Settings | Set-Content "$Case\settings.json"
         '{}' | Set-Content "$Case\catalog.json"
         $old = $env:LOCALAPPDATA
+        $oldPath = $env:Path
         try {
             $env:LOCALAPPDATA = "$Case\local"
+            # Never the real skills CLI: a fake npx whose audit blocks "flagged".
+            New-Item "$Case\bin" -ItemType Directory -Force | Out-Null
+            Set-Content "$Case\bin\npx.cmd" -Encoding Ascii -Value @(
+                '@echo off', 'echo %*>>"%~dp0calls.txt"'
+                'if exist "%~dp0fail" (echo Failed to check skills from someone/skills& exit /b 1)'
+                'echo %* | findstr /c:"flagged" >nul && goto blocked'
+                'echo   Updated other', 'exit /b 0', ':blocked'
+                'echo Error: [SKILLS_AUDIT_BLOCKED] Blocked due to critical security audit findings on skills.sh: flagged 1>&2'
+                'echo fix: Review the findings at https://skills.sh/someone/skills/flagged. Re-run with --bypass-audit to proceed anyway. 1>&2'
+                'exit /b 1')
+            Copy-Item "$Case\bin\npx.cmd" "$Case\bin\skills.cmd"
+            $env:Path = "$Case\bin;$env:Path"
             $out = & $windowsPowerShell -NoProfile -ExecutionPolicy Bypass -File "$repoRoot\steps\Update-AgentSkills.ps1" -AsUser `
                 -SettingsPath "$Case\settings.json" -CatalogPath "$Case\catalog.json" -SkillsDir "$Case\skills" -AgentsLockPath "$Case\skill-lock.json" $Extra 2>&1 | Out-String
             $code = $LASTEXITCODE
-        } finally { $env:LOCALAPPDATA = $old }
+        } finally { $env:LOCALAPPDATA = $old; $env:Path = $oldPath }
         [pscustomobject]@{ Code = $code; Output = $out }
     }
 }
@@ -108,6 +121,32 @@ function Invoke-Deelevated { [pscustomobject]@{ Status = 'Unavailable'; Reason =
         $r.Output | Should -Match 'kept as is'
         Get-Content "$case\skills\my-skill\SKILL.md" -Raw | Should -Match 'v1'
     }
+    It 'updates the other skills when the skills CLI blocks one, and never bypasses the audit' {
+        foreach ($n in 'flagged', 'other') {
+            New-Item "$case\skills\$n" -ItemType Directory -Force | Out-Null
+            "---`nname: $n`n---`nx" | Set-Content "$case\skills\$n\SKILL.md"
+        }
+        '{"version":3,"skills":{"flagged":{"source":"someone/skills"},"other":{"source":"someone/skills"}}}' | Set-Content "$case\skill-lock.json"
+        $r = Invoke-Skills $case '{}'
+        $r.Code | Should -Be 3
+        $r.Output | Should -Match 'other: updated \(skills CLI'
+        $r.Output | Should -Match 'flagged: needs attention'
+        $calls = @(Get-Content "$case\bin\calls.txt")
+        $calls.Count | Should -Be 2
+        $calls[1] | Should -Not -Match 'flagged'
+        "$calls" | Should -Not -Match 'bypass|update.*(--yes|-y\b)'
+        $report = Get-Content "$case\local\Upkeep\Reports\manual-updates-skills.json" -Raw | ConvertFrom-Json
+        $report.Id | Should -Be 'flagged'
+        $report.Fix | Should -Match 'https://skills.sh/someone/skills/flagged\.'
+    }
+    It 'reports a skills CLI failure as an error' {
+        New-Item "$case\bin" -ItemType Directory -Force | Out-Null
+        Set-Content "$case\bin\fail" ''
+        '{"version":3,"skills":{"other":{"source":"someone/skills"}}}' | Set-Content "$case\skill-lock.json"
+        $r = Invoke-Skills $case '{}'
+        $r.Code | Should -Be 1
+        $r.Output | Should -Match 'did not update everything \(exit 1\): Failed to check skills'
+    }
     It 'leaves a skill the skills CLI tracks to it, and fixes its lock entry' {
         New-Item "$case\skills\other" -ItemType Directory -Force | Out-Null
         "---`nname: other`n---`nx" | Set-Content "$case\skills\other\SKILL.md"
@@ -116,7 +155,7 @@ function Invoke-Deelevated { [pscustomobject]@{ Status = 'Unavailable'; Reason =
         $r = Invoke-Skills $case '{}'
         $r.Code | Should -Be 0
         $r.Output | Should -Match 'Renamed 1 entry .*: other\.'
-        $r.Output | Should -Match "other: updated by topgrade's Skills step \(skills CLI, someone/skills\)"
+        $r.Output | Should -Match 'other: updated \(skills CLI, someone/skills\)'
         $r.Output | Should -Not -Match 'other: no source set'
         $bytes = [IO.File]::ReadAllBytes("$case\skill-lock.json")
         $bytes[0] | Should -Be ([byte][char]'{')

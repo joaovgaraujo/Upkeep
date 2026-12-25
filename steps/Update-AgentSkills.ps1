@@ -110,10 +110,10 @@ function Repair-SkillAccess {
 # gh with a time limit. One `gh skill search` never returned and held the run
 # for 30 minutes (2026-12-12). Exit code 124 = stopped at the limit.
 function Invoke-Gh {
-    param([string[]]$GhArgs, [int]$TimeoutSec = 60)
+    param([string[]]$GhArgs, [int]$TimeoutSec = 60, [string]$Program = 'gh')
     $tmp = Join-Path $env:TEMP ('Upkeep_gh_' + [guid]::NewGuid().ToString('N').Substring(0, 8))
     try {
-        $exe = (Get-Command gh -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+        $exe = (Get-Command $Program -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
         $quoted = $GhArgs | ForEach-Object { if ($_ -match '[\s&]') { "`"$_`"" } else { $_ } }
         $p = Start-Process -FilePath $exe -ArgumentList $quoted -PassThru -WindowStyle Hidden `
             -RedirectStandardOutput "$tmp.out" -RedirectStandardError "$tmp.err" -ErrorAction Stop
@@ -315,9 +315,10 @@ function Format-Source {
 }
 
 # --- Skills the `skills` CLI tracks -------------------------------------------
-# topgrade's "Skills" step runs `skills update`, which updates every skill in
-# ~\.agents\.skill-lock.json. Those skills have one owner: this step leaves
-# them alone. Before, both updated the same skills: `skills update` rewrote
+# `skills update` updates the skills in ~\.agents\.skill-lock.json. Those skills
+# have one owner, that CLI; Update-CliSkills below runs it. topgrade's "Skills"
+# step ran it until 2026-12-24 and is now off. Before, gh and the CLI both
+# updated the same skills: `skills update` rewrote
 # SKILL.md without gh's metadata, and this step then backed the skill up and
 # reinstalled it with gh on every run (officecli, 2026-11-13).
 #
@@ -345,7 +346,7 @@ if ($lock -and $lock.skills) {
         try {
             # No BOM: the skills CLI is Node, whose JSON.parse rejects one.
             [IO.File]::WriteAllText($AgentsLockPath, (ConvertTo-Json -InputObject $lock -Depth 10), (New-Object Text.UTF8Encoding($false)))
-            Write-Log "[skills] Renamed $($renamed.Count) entr$(if ($renamed.Count -eq 1) { 'y' } else { 'ies' }) in the skills CLI's lock to the skill's name, so topgrade's Skills step can update them: $($renamed -join ', ')."
+            Write-Log "[skills] Renamed $($renamed.Count) entr$(if ($renamed.Count -eq 1) { 'y' } else { 'ies' }) in the skills CLI's lock to the skill's name, so the CLI can update them: $($renamed -join ', ')."
         } catch { Write-Log "[skills] Could not fix the skills CLI's lock: $($_.Exception.Message)" }
     }
     foreach ($k in $entries.Keys) { $lockOwned[$k] = "$($entries[$k].source)" }
@@ -404,11 +405,75 @@ function Add-Manual {
     Write-Log "[skills] $($Name): needs attention ($Reason) - listed at the end of the run."
 }
 
+# Runs `skills update` for $Names and returns name -> 'updated' or 'current';
+# blocked and failed ones are reported here and left out.
+#
+# The CLI checks skills.sh's security audits, and at the first skill with a
+# critical finding it stops: the skills after it were never updated, and
+# topgrade's row read "error" (2026-12-23 and -24). The audit is not bypassed.
+# A blocked skill keeps its installed version and is listed for review, and the
+# CLI is run again for the others. Never pass --yes to `skills` itself: it
+# installs flagged versions (npx's own --yes, before the name, only allows the
+# download of the CLI).
+function Update-CliSkills {
+    param([string[]]$Names)
+    $result = @{}
+    $program = 'skills'; $prefix = @()
+    if (-not (Get-Command skills -CommandType Application -ErrorAction SilentlyContinue)) {
+        if (-not (Get-Command npx -CommandType Application -ErrorAction SilentlyContinue)) {
+            Write-Log "[skills] Node.js (npx) not found: $($Names.Count) skill(s) installed with the skills CLI were not updated."
+            return $result
+        }
+        $program = 'npx'; $prefix = @('--yes', 'skills')
+    }
+    $left = @($Names)
+    while ($left.Count) {
+        $r = Invoke-Gh ($prefix + @('update', '--global') + $left) -TimeoutSec 300 -Program $program
+        $text = "$($r.Output)`n$($r.Error)" -replace '\x1b\[[0-9;?]*[A-Za-z]', ''
+        foreach ($m in [regex]::Matches($text, '(?m)Updated (\S+)\s*$')) {
+            if ($left -contains $m.Groups[1].Value) { $result[$m.Groups[1].Value] = 'updated' }
+        }
+        $block = [regex]::Match($text, 'SKILLS_AUDIT_BLOCKED\][^\r\n]*skills\.sh:\s*([^\r\n]+)')
+        $hit = @($block.Groups[1].Value -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $left -contains $_ })
+        if ($hit.Count) {
+            $url = [regex]::Match($text, 'Review the findings at (https://\S+?)\.?(\s|$)').Groups[1].Value
+            foreach ($n in $hit) {
+                Add-Manual $n "skills.sh's security audit has a critical finding for the new version, so it was not installed" `
+                    "Read the findings$(if ($url) { " at $url" }). To install it anyway: npx skills update --global $n --bypass-audit"
+            }
+            $left = @($left | Where-Object { $hit -notcontains $_ })
+            continue
+        }
+        if ($r.ExitCode -ne 0) {
+            $why = if ($r.ExitCode -eq 124) { 'no answer in 300 seconds' } else {
+                $lines = @($text -split "[\r\n]+" | Where-Object { $_ -match '\S' })
+                $bad = @($lines | Where-Object { $_ -match 'Failed|Error' })
+                "$(if ($bad.Count) { $bad[0] } else { $lines | Select-Object -Last 1 })".Trim()
+            }
+            Write-Log "[skills] The skills CLI did not update everything (exit $($r.ExitCode)): $why"
+            $script:failed++
+            return $result
+        }
+        foreach ($n in $left) { if (-not $result.ContainsKey($n)) { $result[$n] = 'current' } }
+        break
+    }
+    $result
+}
+$cliNames = @($lockOwned.Keys | Where-Object { $keep -notcontains $_ -and "$($sources[$_].type)" -notin @('git', 'graphify') } | Sort-Object)
+$cliResult = if ($cliNames.Count) { Update-CliSkills -Names $cliNames } else { @{} }
+
 $noSource = @()
 foreach ($n in @($names.Keys)) {
     $src = $sources[$n]
-    if ($lockOwned.ContainsKey($n) -and "$($src.type)" -notin @('git', 'graphify')) {
-        Write-Log "[skills] $($n): updated by topgrade's Skills step (skills CLI, $($lockOwned[$n]))."
+    if ($cliNames -contains $n) {
+        if ($cliResult[$n] -eq 'updated') {
+            Write-Log "[skills] $($n): updated (skills CLI, $($lockOwned[$n]))."
+            $changed++
+        } elseif ($cliResult[$n]) { Write-Log "[skills] $($n): current (skills CLI, $($lockOwned[$n]))." }
+        continue
+    }
+    if ($lockOwned.ContainsKey($n) -and $keep -contains $n) {
+        Write-Log "[skills] $($n): kept as is (set to keep)."
         continue
     }
     if (-not $src) {

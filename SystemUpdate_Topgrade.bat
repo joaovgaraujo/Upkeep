@@ -297,12 +297,13 @@ echo [setup] Writing topgrade config...
     rem Steps that replace a binary winget may own (self_update, tailscale,
     rem wsl_update, uv, antigravity_cli) are disabled per run by
     rem steps\Protect-InUsePackages.ps1 when winget tracks that app. claude_code_plugins stays on; nothing else
-    rem updates the plugin marketplaces.
+    rem updates the plugin marketplaces. skills: steps\Update-AgentSkills.ps1 runs
+    rem the skills CLI, which stops at the first skill its security audit blocks.
     rem User mode adds the steps that need administrator rights.
     if "%USER_MODE%"=="1" (
-    echo disable = ["containers", "node", "pipx", "winget", "ollama", "microsoft_store", "system", "claude_code", "codex", "chocolatey", "wsl_update", "tailscale", "microsoft_office", "powershell"]
+    echo disable = ["containers", "node", "pipx", "winget", "ollama", "microsoft_store", "system", "claude_code", "codex", "skills", "chocolatey", "wsl_update", "tailscale", "microsoft_office", "powershell"]
     ) else (
-    echo disable = ["containers", "node", "pipx", "winget", "ollama", "microsoft_store", "system", "claude_code", "codex"]
+    echo disable = ["containers", "node", "pipx", "winget", "ollama", "microsoft_store", "system", "claude_code", "codex", "skills"]
     )
     echo.
     echo [windows]
@@ -460,12 +461,19 @@ rem -- Agent skills (~\.claude\skills) ---------------------------------------
 rem    topgrade's gh skill step only updates skills that record their GitHub
 rem    source; steps\Update-AgentSkills.ps1 gives the rest one (gh, git or
 rem    graphify's installer) per skill-sources.json and settings.json.
+rem    Runs in the background during Windows Update, which shares nothing with
+rem    it, and is joined below. It comes after topgrade: graphify's package and
+rem    Git may have been replaced there.
 set "SKILLS_STATUS=skipped"
-if not "%DASHBOARD_SKIP_APPS%"=="1" if not "%DASHBOARD_SKIP_OTHER_APPS%"=="1" (
-set "SKILLS_STATUS=ok"
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0steps\Update-AgentSkills.ps1" -LogFile "%LOGFILE%"
-if "!errorLevel!"=="2" (set "SKILLS_STATUS=skipped") else if "!errorLevel!"=="3" (set "SKILLS_STATUS=ok - some need attention") else if not "!errorLevel!"=="0" set "SKILLS_STATUS=error"
-)
+set "SKILLS_PIDFILE=%TGDIR%\skills-step.pid"
+set "SKILLS_RESULT=%TGDIR%\skills-step.txt"
+del "%SKILLS_PIDFILE%" "%SKILLS_RESULT%" 2>nul
+if "%DASHBOARD_SKIP_APPS%"=="1" goto :after_skills_start
+if "%DASHBOARD_SKIP_OTHER_APPS%"=="1" goto :after_skills_start
+set "SKILLS_STATUS=running"
+echo [skills] Updating agent skills...
+start "" /b powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0steps\Invoke-BackgroundStep.ps1" -Script Update-AgentSkills.ps1 -PidFile "%SKILLS_PIDFILE%" -ResultFile "%SKILLS_RESULT%" -LogFile "%LOGFILE%"
+:after_skills_start
 
 rem -- Windows Update (explicit, with a watchdog timeout) -------------------
 rem    topgrade folds Windows Update into its "system" step, which it
@@ -507,6 +515,17 @@ set "FU_STATUS=ok"
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0steps\Invoke-FeatureUpdate.ps1" -LogFile "%LOGFILE%" -TimeoutMin %FU_TIMEOUT_MIN%
 if "!errorLevel!"=="2" (set "FU_STATUS=skipped") else if "!errorLevel!"=="3" (set "FU_STATUS=ok - restart required") else if "!errorLevel!"=="4" (set "FU_STATUS=ok - needs a manual update") else if not "!errorLevel!"=="0" set "FU_STATUS=error"
 )
+
+rem -- Join the agent skills step ---------------------------------------------
+if not "%SKILLS_STATUS%"=="running" goto :after_skills_join
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0steps\Wait-BackgroundStep.ps1" -PidFile "%SKILLS_PIDFILE%" -LogFile "%LOGFILE%" -Tag skills -What "agent skills update" -StartGraceSec 30 -TimeoutSec 2400
+set "SKILLS_RC=1"
+if exist "%SKILLS_RESULT%" set /p SKILLS_RC=<"%SKILLS_RESULT%"
+set "SKILLS_STATUS=error"
+if "%SKILLS_RC%"=="0" set "SKILLS_STATUS=ok"
+if "%SKILLS_RC%"=="2" set "SKILLS_STATUS=skipped"
+if "%SKILLS_RC%"=="3" set "SKILLS_STATUS=ok - some need attention"
+:after_skills_join
 
 rem -- Join the client lane started before the package managers -------------
 rem    Its results are only read here, so a status line can never be printed

@@ -557,6 +557,30 @@ function Start-LaneTwo {
     [pscustomobject]@{ PS = $ps; Output = $output; Handle = $ps.BeginInvoke($inbox, $output); Read = 0 }
 }
 
+# Starts the normal-user lane. winget refuses to update a portable app
+# installed for one account from an elevated process (0x8A15007D), and Upkeep
+# is elevated: in 44 of 50 logged attempts the first try was refused and the
+# app was then updated without administrator rights, one by one, after
+# everything else (14 to 70 s a run in December). Those apps go straight to
+# the normal user, while the other lanes install.
+function Start-UserLane {
+    param([string[]]$Ids)
+    $ps = [powershell]::Create()
+    [void]$ps.AddScript({
+            param($Ids, $Helper)
+            . $Helper
+            foreach ($id in $Ids) {
+                $started = Get-Date
+                $r = Invoke-Deelevated -Command "winget upgrade --id $id --exact --include-unknown --silent --disable-interactivity --accept-source-agreements --accept-package-agreements"
+                [pscustomobject]@{ Id = $id; ExitCode = $r.ExitCode; Output = "$($r.Output)"; Status = "$($r.Status)"; Seconds = ((Get-Date) - $started).TotalSeconds }
+            }
+        }.ToString()).AddArgument($Ids).AddArgument((Join-Path $PSScriptRoot 'Deelevate.ps1'))
+    $output = New-Object 'System.Management.Automation.PSDataCollection[psobject]'
+    $inbox = New-Object 'System.Management.Automation.PSDataCollection[psobject]'
+    $inbox.Complete()
+    [pscustomobject]@{ PS = $ps; Output = $output; Handle = $ps.BeginInvoke($inbox, $output); Read = 0 }
+}
+
 function Receive-LaneTwo {
     param($Lane, [switch]$Wait)
     if ($Wait) { try { $Lane.PS.EndInvoke($Lane.Handle) | Out-Null } catch {} }
@@ -763,6 +787,8 @@ $script:quickSteps = [ordered]@{
     'pip3' = '^Python\.Python\.'; 'pnpm' = '^(pnpm\.pnpm|OpenJS\.NodeJS.*)$'
     'github_cli_extensions' = '^GitHub\.cli$'; 'github_cli_skills' = '^GitHub\.cli$'
     'claude_code_plugins' = '^$'; 'miktex' = '^MiKTeX\.'
+    'vscode' = '^Microsoft\.VisualStudioCode$'; 'antigravity_ide' = '^Google\.Antigravity'
+    'opencode' = '(opencode|^OpenJS\.NodeJS)'
 }
 # Not tailscale: `tailscale update` replaces the binary winget installed.
 # The main topgrade run decides on it from winget's list of tracked apps
@@ -784,7 +810,7 @@ function Start-QuickTopgrade {
     if (-not $steps.Count) { return }
     $wrapper = Join-Path $PSScriptRoot 'Invoke-Topgrade.ps1'
     $out = Join-Path $env:TEMP ("Upkeep_quicktg_{0}.txt" -f [guid]::NewGuid().ToString('N').Substring(0, 8))
-    $arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$wrapper`" -ConfigPath `"$TopgradeConfig`" -TimeoutMin 15 -ExtraArguments `"--only $($steps -join ' ')`""
+    $arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$wrapper`" -ConfigPath `"$TopgradeConfig`" -LogFile `"$out.log`" -TimeoutMin 15 -ExtraArguments `"--only $($steps -join ' ')`""
     try {
         $p = Start-Process -FilePath 'powershell.exe' -ArgumentList $arguments -WindowStyle Hidden -PassThru `
             -RedirectStandardOutput $out -RedirectStandardError "$out.err" -ErrorAction Stop
@@ -799,7 +825,12 @@ function Complete-QuickTopgrade {
     if (-not $script:quick) { return }
     $q = $script:quick
     if (-not $q.Process.WaitForExit(15 * 60 * 1000)) { try { $q.Process.Kill() } catch {} }
-    $lines = @(Get-Content -LiteralPath $q.Out -ErrorAction SilentlyContinue) + @(Get-Content -LiteralPath "$($q.Out).err" -ErrorAction SilentlyContinue)
+    # The wrapper's own log is UTF-8. Its redirected console output is in the
+    # hidden window's code page, which turned topgrade's lines and check marks
+    # into "??" and similar.
+    $lines = @(Get-Content -LiteralPath "$($q.Out).log" -Encoding UTF8 -ErrorAction SilentlyContinue)
+    if (-not $lines.Count) { $lines = @(Get-Content -LiteralPath $q.Out -ErrorAction SilentlyContinue) }
+    $lines += @(Get-Content -LiteralPath "$($q.Out).err" -ErrorAction SilentlyContinue)
     Write-StepOutput ($lines | Where-Object { $_ -ne $null })
     Write-StepOutput ("[topgrade] Done alongside winget: $($q.Steps -join ', ') (exit $($q.Process.ExitCode)).")
     # The main topgrade run skips these.
@@ -808,7 +839,7 @@ function Complete-QuickTopgrade {
     "--disable $($q.Steps -join ' ')" | Set-Content -LiteralPath (Join-Path $tgDir 'topgrade-quick-args.txt') -Encoding ASCII
     # A failed step here must still show in the topgrade row.
     "$($q.Process.ExitCode)" | Set-Content -LiteralPath (Join-Path $tgDir 'topgrade-quick-exit.txt') -Encoding ASCII
-    Remove-Item -LiteralPath $q.Out, "$($q.Out).err" -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $q.Out, "$($q.Out).err", "$($q.Out).log" -ErrorAction SilentlyContinue
 }
 
 $reportDir = Join-Path $env:LOCALAPPDATA 'Upkeep\Reports'
@@ -949,11 +980,18 @@ $special = @($before.Keys | Where-Object { $script:closeBeforeUpgrade.ContainsKe
 # Per-package exit codes from the first pass, so the recheck below does not
 # run an installer a second time when it already returned success.
 $firstExit = @{}
+# Packages the normal-user lane tried, with how that ended.
+$userTried = @{}
+# Portable apps installed for this account: updated by the normal-user lane.
+$userIds = @()
+if (-not $userMode -and -not $NoDeelevatedRetry -and $env:UPKEEP_WINGET_SERIAL -ne '1' -and (Test-Elevated)) {
+    $userIds = @($before.Keys | Where-Object { $special -notcontains $_ -and $skipNoop -notcontains $_ -and $_ -ne 'Balena.Etcher' -and $_ -ne $script:wingetItself -and (Test-WingetPortable -Id $_) })
+}
 # Packaged apps (MSIX) that winget staged while the app was open: "Successfully
 # installed. Restart the application to complete the upgrade." ChatGPT on
 # the test laptop, 2026-11-03. Windows swaps the version in when the app restarts.
 $restartPending = @{}
-if ($userMode -or $RetryFailed -or $selectionMode -or $ignoredIds.Count -gt 0 -or $script:versionGuarded.Count -gt 0 -or $before.ContainsKey('Balena.Etcher') -or $before.ContainsKey($script:wingetItself) -or $special.Count -gt 0 -or $skipNoop.Count -gt 0 -or $script:launcherNoted.Count -gt 0 -or ($env:UPKEEP_WINGET_SERIAL -ne '1' -and $before.Count -ge 2)) {
+if ($userMode -or $RetryFailed -or $selectionMode -or $ignoredIds.Count -gt 0 -or $script:versionGuarded.Count -gt 0 -or $before.ContainsKey('Balena.Etcher') -or $before.ContainsKey($script:wingetItself) -or $special.Count -gt 0 -or $userIds.Count -gt 0 -or $skipNoop.Count -gt 0 -or $script:launcherNoted.Count -gt 0 -or ($env:UPKEEP_WINGET_SERIAL -ne '1' -and $before.Count -ge 2)) {
     $ids = @($before.Keys | Where-Object { $_ -ne 'ElectronicArts.EADesktop' -and $skipNoop -notcontains $_ })
     $script:done = 0
     $script:total = $ids.Count
@@ -981,23 +1019,40 @@ if ($userMode -or $RetryFailed -or $selectionMode -or $ignoredIds.Count -gt 0 -o
         }
     }
 
+    function Show-UserLane {
+        param([switch]$Wait)
+        foreach ($r in @(Receive-LaneTwo -Lane $script:userLane -Wait:$Wait)) {
+            $script:userTried[$r.Id] = $r.Status
+            $script:done++
+            Write-StepOutput "[winget] ($($script:done)/$($script:total)) $($r.Id) $($before[$r.Id].Current) -> $($before[$r.Id].Available) (as your normal user)..."
+            Complete-Attempt -Id $r.Id -Attempt $r -Seconds $r.Seconds -Lane ', as your normal user'
+        }
+    }
+    function Show-Lanes { if ($script:lane) { Show-LaneTwo }; if ($script:userLane) { Show-UserLane } }
+
+    $script:userLane = $null
+    if ($userIds.Count) {
+        Write-StepOutput "[winget] $($userIds.Count) of $($ids.Count) package(s) are portable apps of your account: updated without administrator rights, alongside the rest."
+        $script:userLane = Start-UserLane -Ids $userIds
+    }
+
     # Lane two: packages whose installer does not go through Windows Installer.
     # Apps with special handling (closed first, held while in use, updating
     # themselves, run as the normal user, winget itself) stay in lane one.
     $laneTwo = @()
     if ($env:UPKEEP_WINGET_SERIAL -ne '1' -and $ids.Count -ge 2) {
-        $plain = @($ids | Where-Object { $special -notcontains $_ -and $_ -ne 'Balena.Etcher' -and $_ -ne $script:wingetItself })
+        $plain = @($ids | Where-Object { $userIds -notcontains $_ -and $special -notcontains $_ -and $_ -ne 'Balena.Etcher' -and $_ -ne $script:wingetItself })
         if ($plain.Count) {
             $types = Get-InstallerTypes -Ids $plain
             $laneTwo = @($plain | Where-Object { $script:laneTwoTypes -contains $types[$_] })
         }
     }
-    $laneOne = @($ids | Where-Object { $laneTwo -notcontains $_ })
+    $laneOne = @($ids | Where-Object { $laneTwo -notcontains $_ -and $userIds -notcontains $_ })
     # Packages with special handling run first, in order; the rest as their downloads finish.
     $firstOne = @($laneOne | Where-Object { $special -contains $_ -or $_ -eq 'Balena.Etcher' -or $_ -eq $script:wingetItself })
     $readyOne = New-Object System.Collections.ArrayList
     foreach ($x in $laneOne) { if ($firstOne -notcontains $x) { [void]$readyOne.Add($x) } }
-    if ($ids.Count -ge 2) { Start-Prefetch -Ids @($ids | Where-Object { $firstOne -notcontains $_ }) }
+    if ($ids.Count -ge 2) { Start-Prefetch -Ids @($ids | Where-Object { $firstOne -notcontains $_ -and $userIds -notcontains $_ }) }
     $readyDir = if ($script:prefetch) { $script:prefetch.Root } else { '' }
     $script:lane = $null
     if ($laneTwo.Count) {
@@ -1008,17 +1063,21 @@ if ($userMode -or $RetryFailed -or $selectionMode -or $ignoredIds.Count -gt 0 -o
     foreach ($x in $firstOne) { [void]$order.Add($x) }
     while ($order.Count -or $readyOne.Count) {
         if ($order.Count) { $id = $order[0]; $order.RemoveAt(0) }
-        else { $id = Get-NextReady -Ids $readyOne -WhileWaiting { if ($script:lane) { Show-LaneTwo } } }
+        else { $id = Get-NextReady -Ids $readyOne -WhileWaiting { Show-Lanes } }
         $script:done++
         $started = Get-Date
         Write-StepOutput "[winget] ($($script:done)/$($script:total)) $id $($before[$id].Current) -> $($before[$id].Available)..."
         $attempt = Invoke-WingetUpgrade -Id $id
         Complete-Attempt -Id $id -Attempt $attempt -Seconds ((Get-Date) - $started).TotalSeconds
-        if ($script:lane) { Show-LaneTwo }
+        Show-Lanes
     }
     if ($script:lane) {
         Show-LaneTwo -Wait
         $script:lane.PS.Dispose()
+    }
+    if ($script:userLane) {
+        Show-UserLane -Wait
+        $script:userLane.PS.Dispose()
     }
     Stop-Prefetch
     # Lane-two installers that ran into an MSI from lane one: one more go, alone.
@@ -1085,11 +1144,17 @@ foreach ($id in $stuck) {
         $successButPending += $id
         continue
     }
+    # Already tried as the normal user: that installer may still be running, so
+    # never start a second one; any other failure gets the retry below.
+    if ($userTried[$id] -eq 'TimedOut') {
+        Write-Host "[winget]   $id : the normal-user update did not finish in time and may still be running - not started again."
+        continue
+    }
     # The first pass already got "needs your normal user" for this package.
     # Running the same installer elevated again only repeats that refusal
     # (1-3 s each, 3-6 packages a run), so go straight to the unelevated retry.
-    if ($firstExit.ContainsKey($id) -and (Test-RequiresNormalUser -ExitCode $firstExit[$id] -Output '')) {
-        $attempt = [pscustomobject]@{ Output = "first attempt exited $($firstExit[$id])"; ExitCode = $firstExit[$id] }
+    if ($userTried.ContainsKey($id) -or ($firstExit.ContainsKey($id) -and (Test-RequiresNormalUser -ExitCode $firstExit[$id] -Output ''))) {
+        $attempt = [pscustomobject]@{ Output = "first attempt exited $($firstExit[$id])"; ExitCode = -1978335107 }
     } else {
         $attempt = Invoke-WingetUpgrade -Id $id
     }

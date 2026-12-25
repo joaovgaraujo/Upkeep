@@ -72,20 +72,29 @@ Describe 'Holding back Git while it is in use' {
 function choco {
     Add-Content "$env:LOCALAPPDATA\calls.txt" ($args -join ' ')
     $global:LASTEXITCODE = 0
-    if ($args[0] -eq 'outdated') { 'git.install|2.55.0|2.56.0|false'; 'git|2.55.0|2.56.0|false' }
+    if ($args[0] -eq 'outdated') { 'git.install|2.55.0|2.56.0|false'; 'git|2.55.0|2.56.0|false'; if ($env:FAKE_RUBY -eq '1') { 'ruby|3.4|3.5|false' } }
 }
 function Get-ItemProperty { [pscustomobject]@{ InstallPath = 'C:\Program Files\Git' } }
 # The real uv and its live processes must not leak into these tests.
 function uv { Add-Content "$env:LOCALAPPDATA\calls.txt" ('uv ' + ($args -join ' ')); $global:LASTEXITCODE = 0 }
 function Get-Process { if ($env:FAKE_UV_RUNNING -eq '1') { @([pscustomobject]@{ Name = 'uv' }, [pscustomobject]@{ Name = 'uv' }) } }
 '@
+        $gitBusy = "`nfunction Get-CimInstance { @([pscustomobject]@{ Name = 'bash.exe'; ProcessId = 41; ExecutablePath = 'C:\Program Files\Git\usr\bin\bash.exe' }) }`n"
+    }
+    It 'skips Chocolatey without pins when Git in use is all it has' {
+        $r = Invoke-Step -Script 'Protect-InUsePackages.ps1' -Arguments '-Action Hold' -Prelude ($fakeChoco + $gitBusy)
+        $r.Calls | Should -Not -Match 'pin add'
+        Get-Content "$($r.Case)\SystemUpdate\topgrade-extra-args.txt" | Should -Be '--disable chocolatey'
+        (Get-Content "$($r.Case)\Upkeep\Reports\manual-updates-choco.json" -Raw | ConvertFrom-Json).Id | Should -Be 'git.install'
+    }
+    It 'keeps the Chocolatey step when its list of outdated packages failed' {
+        $r = Invoke-Step -Script 'Protect-InUsePackages.ps1' -Arguments '-Action Hold' -Prelude "function choco { `$global:LASTEXITCODE = 1 }`nfunction Get-Process { }`nfunction uv { }`nfunction Get-CimInstance { @() }"
+        Test-Path "$($r.Case)\SystemUpdate\topgrade-extra-args.txt" | Should -BeFalse
     }
     It 'pins Git for this run, names the processes and records it' {
-        $r = Invoke-Step -Script 'Protect-InUsePackages.ps1' -Arguments '-Action Hold' -Prelude ($fakeChoco + @'
-
-function Get-CimInstance { @([pscustomobject]@{ Name = 'bash.exe'; ProcessId = 41; ExecutablePath = 'C:\Program Files\Git\usr\bin\bash.exe' }) }
-'@)
+        $r = Invoke-Step -Script 'Protect-InUsePackages.ps1' -Arguments '-Action Hold' -Prelude ("`$env:FAKE_RUBY = '1'`n" + $fakeChoco + $gitBusy)
         $r.Code | Should -Be 0
+        # ruby still goes to Chocolatey, so Git needs the pin.
         $r.Calls | Should -Match 'pin add -n=git.install'
         $r.Output | Should -Match 'in use by bash.exe - holding it back'
         $report = Get-Content "$($r.Case)\Upkeep\Reports\manual-updates-choco.json" -Raw | ConvertFrom-Json
@@ -170,6 +179,16 @@ function Get-Process { }
         $r.Output | Should -Match 'Left to winget'
         $held = Get-Content "$($r.Case)\Upkeep\choco-held-pins.json" -Raw | ConvertFrom-Json
         $held | Should -Contain 'gh'
+    }
+    It 'skips the Chocolatey step, without pins, when winget has every outdated app' {
+        $r = Invoke-Step -Script 'Protect-InUsePackages.ps1' -Arguments '-Action Hold' -Prelude $fakeChoco -Arrange {
+            param($case)
+            New-Item "$case\Upkeep" -ItemType Directory -Force | Out-Null
+            '["AutoHotkey.AutoHotkey","GitHub.cli","Gyan.FFmpeg","calibre.calibre","RubyInstallerTeam.Ruby.3.4"]' | Set-Content "$case\Upkeep\winget-owned.json"
+        }
+        $r.Calls | Should -Not -Match 'pin add'
+        $r.Output | Should -Match 'Left to winget'
+        Get-Content "$($r.Case)\SystemUpdate\topgrade-extra-args.txt" | Should -Be '--disable chocolatey'
     }
     It 'holds nothing when UPKEEP_CHOCO_DUPLICATES=1' {
         $r = Invoke-Step -Script 'Protect-InUsePackages.ps1' -Arguments '-Action Hold' -Prelude ("`$env:UPKEEP_CHOCO_DUPLICATES = '1'`n" + $fakeChoco) -Arrange $arrangeOwned

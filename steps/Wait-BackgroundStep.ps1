@@ -25,6 +25,9 @@ param(
     [Parameter(Mandatory)][string]$PidFile,
     [string]$LogFile,
     [string]$Tag = 'wait',
+    [string]$What = 'client updates',
+    # Wait this long for the PID file of a step that was only just started.
+    [ValidateRange(0, 300)][int]$StartGraceSec = 0,
     [ValidateRange(1, 14400)][int]$TimeoutSec = 4200,
     [ValidateRange(1, 3600)][int]$HeartbeatSec = 300
 )
@@ -38,6 +41,8 @@ function Write-WaitLine {
     Write-StepLine "[$Tag] $Line" $LogFile
 }
 
+$startBy = $started.AddSeconds($StartGraceSec)
+while (-not (Test-Path -LiteralPath $PidFile) -and (Get-Date) -lt $startBy) { Start-Sleep -Milliseconds 200 }
 if (-not (Test-Path -LiteralPath $PidFile)) {
     # Nothing was started: every client was skipped, or the lane failed to
     # launch and its own step already reported that.
@@ -67,12 +72,12 @@ if ($fields.Count -gt 1) {
     }
 }
 
-Write-WaitLine 'Waiting for the background client updates to finish...'
+Write-WaitLine "Waiting for the background $What to finish..."
 $deadline = $started.AddSeconds($TimeoutSec)
 $lastBeat = Get-Date
 while (-not $process.HasExited) {
     if ((Get-Date) -ge $deadline) {
-        Write-WaitLine "[timeout] The client lane exceeded $TimeoutSec seconds - moving on."
+        Write-WaitLine "[timeout] The background $What exceeded $TimeoutSec seconds - moving on."
         # Killing it here would lose its result file; its own timeout handling
         # owns that decision.
         exit 1
@@ -81,9 +86,9 @@ while (-not $process.HasExited) {
         Write-WaitLine "still finishing ($(Format-Minutes ((Get-Date) - $started)) waited)..."
         $lastBeat = Get-Date
     }
-    Start-Sleep -Seconds 2
+    Start-Sleep -Milliseconds 500
     $process.Refresh()
 }
 
-Write-WaitLine "Client updates finished (waited $(Format-Minutes ((Get-Date) - $started)))."
+Write-WaitLine "The $What finished (waited $(Format-Minutes ((Get-Date) - $started)))."
 exit 0

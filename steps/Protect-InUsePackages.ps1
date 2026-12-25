@@ -30,6 +30,11 @@
     self_update, tailscale, wsl_update, antigravity_cli, uv) are disabled.
     uv tools are then upgraded here, as for the cache lock above.
 
+    When every outdated Chocolatey package is held back this way, there is
+    nothing for Chocolatey to do: its topgrade step is disabled and no pins are
+    set. Pinning and unpinning 9 packages one by one took longer than the rest
+    of topgrade's Chocolatey step, for "upgraded 0/54 packages" (2026-12-24).
+
     Processes are never killed: they belong to whatever the user is doing.
 
     Release: remove only the pins Hold added, and the extra-args file. A pin
@@ -114,17 +119,21 @@ if (Get-Command uv -ErrorAction SilentlyContinue) {
         }
     }
 }
-if ($tgDisable.Count) {
+function Save-ExtraArgs {
+    if (-not $tgDisable.Count) { return }
     New-Item -ItemType Directory -Path (Split-Path $extraPath) -Force | Out-Null
     Set-Content -LiteralPath $extraPath -Value ('--disable ' + ($tgDisable -join ' ')) -Encoding ascii
 }
+Save-ExtraArgs
 
 # ---- Git for Windows via Chocolatey ------------------------------------------
 if (-not $hasChoco) { exit 0 }
 Remove-Item -LiteralPath (Join-Path $reportDir 'manual-updates-choco.json') -ErrorAction SilentlyContinue
 
 $outdated = @{}
-foreach ($line in (choco outdated --limit-output 2>$null)) {
+$outdatedLines = @(choco outdated --limit-output 2>$null)
+$outdatedKnown = $LASTEXITCODE -in @(0, 2)  # 2 = some are outdated (enhanced exit codes)
+foreach ($line in $outdatedLines) {
     $f = "$line" -split '\|'
     if ($f.Count -ge 3) { $outdated[$f[0].ToLower()] = [pscustomobject]@{ Current = $f[1]; Available = $f[2]; Pinned = ($f.Count -ge 4 -and $f[3] -eq 'true') } }
 }
@@ -180,31 +189,49 @@ function Find-WingetOwner {
     $Owned | Where-Object { (($_ -split '\.')[-1].ToLower() -replace '[^a-z0-9]', '') -eq $key } | Select-Object -First 1
 }
 $owned = @(Get-WingetOwnedIds)
+$wingetOwned = [ordered]@{}
 if ($owned.Count) {
-    $left = @()
     foreach ($name in @($outdated.Keys | Sort-Object)) {
         if ($outdated[$name].Pinned -or $name -eq 'chocolatey') { continue }
         $wid = Find-WingetOwner -ChocoName $name -Owned $owned
-        if (-not $wid) { continue }
-        choco pin add -n="$name" --limit-output 2>&1 | Out-Null
-        if ($LASTEXITCODE -eq 0) { [void]$held.Add($name); $left += "$name ($wid)" }
-    }
-    if ($left.Count) {
-        Write-Host "[choco] Left to winget, which tracks these apps: $($left -join ', '). Chocolatey skips them this run."
+        if ($wid) { $wingetOwned[$name] = $wid }
     }
 }
+$gitPkgs = @(@('git.install', 'git') | Where-Object { $outdated.ContainsKey($_) -and -not $outdated[$_].Pinned -and -not $wingetOwned.Contains($_) })
+$users = @()
+if ($gitPkgs.Count) {
+    $gitDir = Get-GitInstallDir
+    $users = @(Get-FolderProcesses -Folder $gitDir)
+    if (-not $users.Count) { $gitPkgs = @() }
+}
+
+# What Chocolatey would really upgrade. Nothing: skip its step, no pins needed.
+$forChoco = @($outdated.Keys | Where-Object { -not $outdated[$_].Pinned -and -not $wingetOwned.Contains($_) -and $gitPkgs -notcontains $_ })
+$skipChoco = $outdatedKnown -and -not $forChoco.Count
+if ($skipChoco) {
+    [void]$tgDisable.Add('chocolatey')
+    Save-ExtraArgs
+    Write-Host '[choco] Nothing for Chocolatey to update - its step is skipped this run.'
+}
+$left = @()
+foreach ($name in $wingetOwned.Keys) {
+    if (-not $skipChoco) {
+        choco pin add -n="$name" --limit-output 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { continue }
+        [void]$held.Add($name)
+    }
+    $left += "$name ($($wingetOwned[$name]))"
+}
+if ($left.Count) {
+    Write-Host "[choco] Left to winget, which tracks these apps: $($left -join ', '). Chocolatey skips them this run."
+}
 Save-HeldPins
-
-$gitPkgs = @('git.install', 'git') | Where-Object { $outdated.ContainsKey($_) -and -not $outdated[$_].Pinned -and $held -notcontains $_ }
-if (-not $gitPkgs) { exit 0 }
-
-$gitDir = Get-GitInstallDir
-$users = @(Get-FolderProcesses -Folder $gitDir)
-if (-not $users.Count) { exit 0 }
+if (-not $gitPkgs.Count) { exit 0 }
 
 $list = Format-ProcessCounts $users
 $gitHeld = @()
 foreach ($pkg in $gitPkgs) {
+    if ($skipChoco) { $gitHeld += $pkg; continue }
     choco pin add -n="$pkg" --limit-output 2>&1 | Out-Null
     if ($LASTEXITCODE -eq 0) { $gitHeld += $pkg; [void]$held.Add($pkg) }
 }

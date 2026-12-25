@@ -126,6 +126,23 @@ function Get-RunningFromPackage {
     (@($hits | Select-Object -ExpandProperty ProcessName -Unique) | ForEach-Object { "$_.exe" }) -join ', '
 }
 
+# The running services that belong to a package, when nothing else of it runs;
+# empty when the app itself is open. OpenAI's Codex app installs a service
+# that starts with Windows, so the Store failed with 0x80073D02 and Upkeep said
+# "the app is open" on most runs in December with the app closed.
+function Get-ServicesHoldingPackage {
+    param([string]$FamilyName)
+    $name = ($FamilyName -split '_')[0]
+    $procs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+            $_.Path -and $_.Path -like "*\WindowsApps\$($name)_*" })
+    if (-not $procs.Count) { return }
+    $services = @(Get-CimInstance Win32_Service -Filter "State = 'Running'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.PathName -like "*\WindowsApps\$($name)_*" })
+    $servicePids = @($services | ForEach-Object { [int]$_.ProcessId })
+    if (@($procs | Where-Object { $servicePids -notcontains $_.Id }).Count) { return }
+    $services | ForEach-Object { $_.Name }
+}
+
 # Waits for ALL queued items at once. The Store works through its queue on
 # its own, but the old loop waited up to $PerAppTimeoutSec for each item in
 # turn, so five stuck items cost 25 minutes (2026-10-28) and the Store lane
@@ -254,9 +271,29 @@ if (-not $searchWorked) {
 
 if ($queued.Count -gt 0) {
     Write-Host "[store] Waiting for $($queued.Count) Store update(s) together (up to $WaitMin min)..."
-    $result = Wait-ForInstallItems -Items $queued
-    # A moment for the Store to register the last finished packages.
-    Start-Sleep -Seconds 5
+    $stopped = @()
+    try {
+        foreach ($pfn in @($queued | ForEach-Object { $_.PackageFamilyName } | Select-Object -Unique)) {
+            foreach ($svc in @(Get-ServicesHoldingPackage -FamilyName $pfn)) {
+                try {
+                    Stop-Service -Name $svc -Force -ErrorAction Stop
+                    $stopped += $svc
+                    Write-Host "[store]   $($pfn): the app is closed; stopped its background service ($svc) for the update."
+                } catch { Write-Host "[store]   $($pfn): could not stop its background service ($svc): $($_.Exception.Message)" }
+            }
+        }
+        $result = Wait-ForInstallItems -Items $queued
+        # A moment for the Store to register the last finished packages.
+        Start-Sleep -Seconds 5
+    } finally {
+        foreach ($svc in $stopped) {
+            $s = Get-Service -Name $svc -ErrorAction SilentlyContinue
+            if ($s -and $s.Status -ne 'Running') {
+                try { Start-Service -Name $svc -ErrorAction Stop }
+                catch { Write-Host "[store] Could not start $svc again: $($_.Exception.Message) It starts with Windows if it is set to." }
+            }
+        }
+    }
     $versionsAfter = Get-InstalledVersions
     foreach ($pfn in @($result.Keys)) {
         $was = $versionsBefore[$pfn]; $now = $versionsAfter[$pfn]

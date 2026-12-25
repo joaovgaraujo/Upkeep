@@ -152,7 +152,7 @@ Describe 'the background client lane is joined before the summary' {
         $proc.WaitForExit(60000) | Should -BeTrue
         $proc.ExitCode | Should -Be 0
         $worker.HasExited | Should -BeTrue
-        (Get-Content $log -Raw) | Should -Match '\[clients\] Client updates finished'
+        (Get-Content $log -Raw) | Should -Match '\[clients\] The client updates finished'
     }
 
     It 'does not wait on a PID the OS has recycled for something else' {
@@ -179,7 +179,7 @@ Describe 'the background client lane is joined before the summary' {
             )
             $proc.WaitForExit(60000) | Should -BeTrue
             $proc.ExitCode | Should -Be 1
-            (Get-Content $log -Raw) | Should -Match '\[timeout\] The client lane exceeded 3 seconds'
+            (Get-Content $log -Raw) | Should -Match '\[timeout\] The background client updates exceeded 3 seconds'
             # The join must not kill the worker: its own step owns that.
             $worker.HasExited | Should -BeFalse
         } finally {

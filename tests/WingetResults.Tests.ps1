@@ -2,7 +2,7 @@ BeforeAll {
     $repoRoot = Split-Path $PSScriptRoot -Parent
     $windowsPowerShell = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
     function Invoke-FakeWinget {
-        param([ValidateSet('inventory-error','bulk-error','pending','recovered','current','localized','retry','selected','ignored','empty-selection','inventory','nonadmin','nonadmin-timeout','tight','unknown-installed','portable-lost','tech-mismatch','edge','winget-itself','git-in-use','success-pending','noop-known','battlenet','restart-pending','parallel','busy','prefetch','prefetch-stuck','tight-source','download-403','pwsh-msix','hash-mismatch','obs-in-use','nonadmin-locked','nonadmin-denied')][string]$Scenario)
+        param([ValidateSet('inventory-error','bulk-error','pending','recovered','current','localized','retry','selected','ignored','empty-selection','inventory','nonadmin','nonadmin-timeout','tight','unknown-installed','portable-lost','tech-mismatch','edge','winget-itself','git-in-use','success-pending','noop-known','battlenet','restart-pending','parallel','busy','prefetch','prefetch-stuck','tight-source','download-403','pwsh-msix','hash-mismatch','obs-in-use','nonadmin-locked','nonadmin-denied','nonadmin-portable','nonadmin-portable-timeout')][string]$Scenario)
         $case = Join-Path $TestDrive ([guid]::NewGuid().ToString())
         New-Item $case -ItemType Directory | Out-Null
         Copy-Item "$repoRoot\steps\Update-WingetApps.ps1", "$repoRoot\steps\Deelevate.ps1", "$repoRoot\steps\InUse.ps1" $case
@@ -17,6 +17,8 @@ function Invoke-Deelevated {
         return [pscustomobject]@{ Status='Completed'; ExitCode=-1978335229; Output="Starting package install...`r`nAn unexpected error occurred while executing the command:`r`nremove: Access is denied.: `"$env:LOCALAPPDATA\Packages\uv\uv.exe`"`r`nInstaller failed with exit code: 0x8a150003 : Executing command failed" }
     }
     $global:normalUpdated = $true
+    # The normal-user lane runs in its own runspace, which does not share $global:.
+    Set-Content "$PSScriptRoot\normal-updated" ''
     [pscustomobject]@{ Status='Completed'; ExitCode=0; Output='updated as normal user' }
 }
 '@
@@ -26,8 +28,9 @@ $env:LOCALAPPDATA = $PSScriptRoot
 $env:TEMP = Join-Path $PSScriptRoot 'tmp'; New-Item $env:TEMP -ItemType Directory -Force | Out-Null
 $global:scan = 0
 $global:normalUpdated = $false
+if ('SCENARIO' -like 'nonadmin-portable*') { New-Item "$PSScriptRoot\Microsoft\WinGet\Packages\Fixture.App_Source" -ItemType Directory -Force | Out-Null }
 $env:UPKEEP_PREFETCH_STALL_SEC = '3'
-$env:UPKEEP_FIXTURE_TIMEOUT = if ('SCENARIO' -eq 'nonadmin-timeout') { '1' } else { '0' }
+$env:UPKEEP_FIXTURE_TIMEOUT = if ('SCENARIO' -in @('nonadmin-timeout','nonadmin-portable-timeout')) { '1' } else { '0' }
 $env:UPKEEP_FIXTURE_LOCKED = if ('SCENARIO' -in @('nonadmin-locked','nonadmin-denied')) { '1' } else { '0' }
 Remove-Item Env:UPKEEP_SELECTED_IDS -ErrorAction SilentlyContinue
 function winget {
@@ -79,7 +82,7 @@ function winget {
     if ($args -contains '--id' -and 'SCENARIO' -like 'nonadmin*') { $global:LASTEXITCODE = -1978335146; 'localized refusal'; return }
     if ($args -contains '--id') { $global:LASTEXITCODE = 1; 'fixture installer failed'; return }
     $global:scan++
-    if ($global:normalUpdated) { return }
+    if ($global:normalUpdated -or (Test-Path "$env:LOCALAPPDATA\normal-updated")) { return }
     if ('SCENARIO' -eq 'inventory-error') { $global:LASTEXITCODE = 1; 'fixture source error'; return }
     if ('SCENARIO' -in @('bulk-error','current')) { return }
     if ('SCENARIO' -eq 'recovered' -and $global:scan -ge 3) { return }
@@ -355,6 +358,21 @@ Describe 'Apps winget cannot update here are reported, not failed' {
         $r.Code | Should -Be 3
         $r.Manual[0].Reason | Should -Match 'when the app restarts'
         Test-Path "$(Split-Path $r.Path)\Upkeep\Reports\winget-noop-installs.json" | Should -BeFalse
+    }
+    It 'updates a portable app of this account as the normal user, without an elevated attempt' {
+        $r = Invoke-FakeWinget nonadmin-portable
+        $r.Code | Should -Be 0
+        $r.Output | Should -Match 'portable apps of your account'
+        $r.Output | Should -Match 'Fixture.App finished in \d+s \(exit 0\), as your normal user'
+        ([regex]::Matches($r.Calls, 'NORMAL_USER_RETRY')).Count | Should -Be 1
+        $r.Calls | Should -Not -Match 'upgrade --id Fixture.App'
+    }
+    It 'never starts a portable app''s update twice when the first may still be running' {
+        $r = Invoke-FakeWinget nonadmin-portable-timeout
+        $r.Code | Should -Be 1
+        $r.Output | Should -Match 'may still be running - not started again'
+        ([regex]::Matches($r.Calls, 'NORMAL_USER_RETRY')).Count | Should -Be 1
+        $r.Calls | Should -Not -Match 'upgrade --id Fixture.App'
     }
     It 'installs a non-MSI package in a second lane alongside an MSI one' {
         $r = Invoke-FakeWinget parallel

@@ -96,9 +96,12 @@ function Invoke-StreamedProcess {
         $now = Get-Date
         # A grandchild that inherited the pipes can hold them open after the
         # program itself exited; don't wait on it past a short drain grace.
+        # What the program wrote is already in the pipe, so two quiet seconds
+        # are enough (4 of 16 runs in December sat out the full 10).
         if ($proc.HasExited) {
             if ($null -eq $exitedAt) { $exitedAt = $now }
-            if (($now - $exitedAt).TotalSeconds -ge 10) { break }
+            $quietFrom = if ($lastOutput -gt $exitedAt) { $lastOutput } else { $exitedAt }
+            if (($now - $quietFrom).TotalSeconds -ge 2 -or ($now - $exitedAt).TotalSeconds -ge 10) { break }
         }
         if ($now -ge $deadline) {
             Write-StepLine "[timeout] $Tag exceeded $(Format-Minutes ([TimeSpan]::FromSeconds($TimeoutSec))) - killing it and moving on." $LogFile

@@ -51,6 +51,16 @@ Describe 'topgrade output streams as it is produced' {
         $text | Should -Match 'second line'
         $text | Should -Match '\[topgrade\] finished in .* \(exit 7\)'
     }
+    It 'does not wait long on a leftover child that keeps the output open' {
+        . "$repoRoot\steps\Stream-Process.ps1"
+        $leaves = Join-Path $TestDrive 'leaves.cmd'
+        Set-Content $leaves -Encoding Ascii -Value '@echo done', '@start /b ping -n 25 127.0.0.1 >nul 2>nul', '@start /b powershell -NoProfile -Command "Start-Sleep -Seconds 25"', '@exit /b 0'
+        $log = Join-Path $TestDrive 'leaves.log'
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        Invoke-StreamedProcess -FilePath $leaves -Tag 'fixture' -LogFile $log 6>$null | Should -Be 0
+        $watch.Elapsed.TotalSeconds | Should -BeLessThan 9
+        Get-Content $log -Raw | Should -Match 'done'
+    }
     It 'kills a hung program at the timeout and reports it' {
         . "$repoRoot\steps\Stream-Process.ps1"
         $hung = Join-Path $TestDrive 'hung.cmd'

@@ -31,7 +31,9 @@ param(
     # minutes or after a restart, and that wait held up the end of the run.
     [int]$TimeoutMin = 2,
     [string]$DataDir = 'C:\ProgramData\LGHUB',
-    [string]$ServiceName = 'LGHUBUpdaterService'
+    [string]$ServiceName = 'LGHUBUpdaterService',
+    # Holds the staged build an earlier run waited for in vain.
+    [string]$StatePath = (Join-Path $env:LOCALAPPDATA 'Upkeep\ghub-not-applied.txt')
 )
 $ErrorActionPreference = 'Continue'
 
@@ -55,6 +57,13 @@ $origStatus = "$($svc.Status)"
 $note = if ($staged -and $staged -ne $before) { ", $staged downloaded and waiting" } else { '' }
 Write-Host "[ghub] G HUB $before$note; updater service is $origType/$origStatus."
 
+# The service applies a staged build within seconds or not at all. When the
+# last run waited the full time for this same build, a short look is enough:
+# every December run spent 2 minutes on a build G HUB had not taken.
+$waitSec = $TimeoutMin * 60
+$waitedFor = "$(Get-Content -LiteralPath $StatePath -TotalCount 1 -ErrorAction SilentlyContinue)".Trim()
+if ($note -and $waitedFor -eq $staged) { $waitSec = [math]::Min($waitSec, 20) }
+
 $code = 0
 try {
     if ($origType -eq 'Disabled') { Set-Service -Name $ServiceName -StartupType Manual -ErrorAction Stop }
@@ -63,7 +72,7 @@ try {
     # Done when the staged build is applied (next.json goes away or matches
     # current.json), or, with nothing staged, after a short check window in
     # which the service may find and stage a new build.
-    $deadline = (Get-Date).AddMinutes($TimeoutMin)
+    $deadline = (Get-Date).AddSeconds($waitSec)
     $quietUntil = (Get-Date).AddSeconds(60)
     while ((Get-Date) -lt $deadline) {
         Start-Sleep -Seconds 5
@@ -78,10 +87,14 @@ try {
     if ($after -ne $before) {
         Write-Host "[ghub] Updated $before -> $after."
     } elseif ($pending -and $pending -ne $after) {
-        Write-Host "[ghub] $pending is downloaded but was not applied in $TimeoutMin min; G HUB applies it the next time G HUB is opened."
+        Write-Host "[ghub] $pending is downloaded but was not applied in $waitSec s; G HUB applies it the next time G HUB is opened."
     } else {
         Write-Host "[ghub] Already current ($after)."
     }
+    if ($pending -and $pending -ne $after) {
+        New-Item -ItemType Directory -Path (Split-Path $StatePath) -Force -ErrorAction SilentlyContinue | Out-Null
+        Set-Content -LiteralPath $StatePath -Value $pending -Encoding ASCII -ErrorAction SilentlyContinue
+    } else { Remove-Item -LiteralPath $StatePath -ErrorAction SilentlyContinue }
 } catch {
     Write-Host "[ghub] Could not run G HUB's updater: $($_.Exception.Message)"
     $code = 1
