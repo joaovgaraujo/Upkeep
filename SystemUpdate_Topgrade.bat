@@ -429,6 +429,16 @@ rem    only after topgrade exits - up to TOPGRADE_TIMEOUT_MIN silent minutes,
 rem    lost entirely if the run was stopped. It exits with topgrade's own
 rem    status (1 on timeout), so RC below reflects topgrade, not the wrapper.
 set "TOPGRADE_TIMEOUT_MIN=45"
+rem Windows Update and the agent skills step (:start_skills and
+rem :start_winupdate at the end of this file) start next to topgrade when Hold
+rem finds nothing that could clash with them, and after it otherwise.
+set "SKILLS_STATUS=skipped"
+set "SKILLS_PIDFILE=%TGDIR%\skills-step.pid"
+set "SKILLS_RESULT=%TGDIR%\skills-step.txt"
+set "WU_STATUS=skipped"
+set "WU_PIDFILE=%TGDIR%\winupdate-step.pid"
+set "WU_RESULT=%TGDIR%\winupdate-step.txt"
+del "%SKILLS_PIDFILE%" "%SKILLS_RESULT%" "%WU_PIDFILE%" "%WU_RESULT%" "%TGDIR%\background-ok.txt" 2>nul
 if "%TG_OK%"=="1" if not "%DASHBOARD_SKIP_APPS%"=="1" if not "%DASHBOARD_SKIP_OTHER_APPS%"=="1" (
 echo.
 echo [topgrade] Running topgrade ^(limit %TOPGRADE_TIMEOUT_MIN% min^)...
@@ -442,6 +452,10 @@ set "TG_EXTRA="
 if exist "%TGDIR%\topgrade-extra-args.txt" set /p TG_EXTRA=<"%TGDIR%\topgrade-extra-args.txt"
 set "TG_QUICK="
 if exist "%TGDIR%\topgrade-quick-args.txt" set /p TG_QUICK=<"%TGDIR%\topgrade-quick-args.txt"
+if exist "%TGDIR%\background-ok.txt" (
+    call :start_skills
+    call :start_winupdate
+)
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0steps\Invoke-Topgrade.ps1" -ConfigPath "%TGCONF%" -LogFile "%LOGFILE%" -TimeoutMin %TOPGRADE_TIMEOUT_MIN% -ExtraArguments "!TG_EXTRA! !TG_QUICK!"
 )
 
@@ -462,18 +476,9 @@ rem    topgrade's gh skill step only updates skills that record their GitHub
 rem    source; steps\Update-AgentSkills.ps1 gives the rest one (gh, git or
 rem    graphify's installer) per skill-sources.json and settings.json.
 rem    Runs in the background during Windows Update, which shares nothing with
-rem    it, and is joined below. It comes after topgrade: graphify's package and
-rem    Git may have been replaced there.
-set "SKILLS_STATUS=skipped"
-set "SKILLS_PIDFILE=%TGDIR%\skills-step.pid"
-set "SKILLS_RESULT=%TGDIR%\skills-step.txt"
-del "%SKILLS_PIDFILE%" "%SKILLS_RESULT%" 2>nul
-if "%DASHBOARD_SKIP_APPS%"=="1" goto :after_skills_start
-if "%DASHBOARD_SKIP_OTHER_APPS%"=="1" goto :after_skills_start
-set "SKILLS_STATUS=running"
-echo [skills] Updating agent skills...
-start "" /b powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0steps\Invoke-BackgroundStep.ps1" -Script Update-AgentSkills.ps1 -PidFile "%SKILLS_PIDFILE%" -ResultFile "%SKILLS_RESULT%" -LogFile "%LOGFILE%"
-:after_skills_start
+rem    it, and is joined below. It starts after uv upgraded graphify's package,
+rem    and after Chocolatey when that may replace Git.
+if "%SKILLS_STATUS%"=="skipped" call :start_skills
 
 rem -- Windows Update (explicit, with a watchdog timeout) -------------------
 rem    topgrade folds Windows Update into its "system" step, which it
@@ -483,19 +488,15 @@ rem    Same watchdog pattern as topgrade above: a stuck scan/download
 rem    shouldn't block the rest of the script (EA guard, app launches)
 rem    forever. Runs as a background job so Stop-Job reliably tears down
 rem    its own worker process.
-set "WU_STATUS=skipped"
-rem    WU_TIMEOUT_MIN must be set OUTSIDE the block - see the topgrade note above.
-set "WU_TIMEOUT_MIN=40"
-if not "%DASHBOARD_SKIP_WINUPDATE%"=="1" (
-echo.
-echo [winupdate] Installing Windows updates (this can take a while^)...
-set "WU_STATUS=ok"
-rem    steps\Invoke-WindowsUpdate.ps1 streams PSWindowsUpdate's progress as it
-rem    happens. -ExecutionPolicy Bypass is REQUIRED: with no policy set
-rem    (Restricted) the job cannot Import-Module PSWindowsUpdate.
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0steps\Invoke-WindowsUpdate.ps1" -LogFile "%LOGFILE%" -TimeoutMin %WU_TIMEOUT_MIN%
-if "!errorLevel!"=="2" (set "WU_STATUS=skipped") else if not "!errorLevel!"=="0" set "WU_STATUS=error"
-)
+if "%WU_STATUS%"=="skipped" call :start_winupdate
+if not "%WU_STATUS%"=="running" goto :after_winupdate_join
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0steps\Wait-BackgroundStep.ps1" -PidFile "%WU_PIDFILE%" -LogFile "%LOGFILE%" -Tag winupdate -What "Windows update" -StartGraceSec 30 -TimeoutSec 2700
+set "WU_RC=1"
+if exist "%WU_RESULT%" set /p WU_RC=<"%WU_RESULT%"
+set "WU_STATUS=error"
+if "%WU_RC%"=="0" set "WU_STATUS=ok"
+if "%WU_RC%"=="2" set "WU_STATUS=skipped"
+:after_winupdate_join
 
 rem -- Windows feature update (26H2 enablement package) ---------------------
 rem    Runs AFTER Windows Update on purpose: the enablement package needs a
@@ -773,6 +774,27 @@ rem    background, so they may not all be done by the time this window closes.
 rem    Force a check anytime: open Store > Library > Get updates.
 rem
 rem ============================================================
+
+rem -- :start_skills, :start_winupdate - steps that run in the background -----
+rem    Each records its PID and exit code; the engine joins it before the summary.
+:start_skills
+if "%DASHBOARD_SKIP_APPS%"=="1" exit /b 0
+if "%DASHBOARD_SKIP_OTHER_APPS%"=="1" exit /b 0
+set "SKILLS_STATUS=running"
+echo [skills] Updating agent skills...
+start "" /b powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0steps\Invoke-BackgroundStep.ps1" -Script Update-AgentSkills.ps1 -PidFile "%SKILLS_PIDFILE%" -ResultFile "%SKILLS_RESULT%" -LogFile "%LOGFILE%"
+exit /b 0
+
+rem    steps\Invoke-WindowsUpdate.ps1 streams PSWindowsUpdate's progress as it
+rem    happens and stops after 40 minutes. -ExecutionPolicy Bypass is REQUIRED:
+rem    with no policy set (Restricted) its job cannot Import-Module
+rem    PSWindowsUpdate.
+:start_winupdate
+if "%DASHBOARD_SKIP_WINUPDATE%"=="1" exit /b 0
+set "WU_STATUS=running"
+echo [winupdate] Installing Windows updates (this can take a while)...
+start "" /b powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0steps\Invoke-BackgroundStep.ps1" -Script Invoke-WindowsUpdate.ps1 -PidFile "%WU_PIDFILE%" -ResultFile "%WU_RESULT%" -LogFile "%LOGFILE%"
+exit /b 0
 
 rem -- :relay - run this engine in the desktop session (started over SSH) ----
 rem    Plain cmd.exe and schtasks, no Windows PowerShell: an SSH session

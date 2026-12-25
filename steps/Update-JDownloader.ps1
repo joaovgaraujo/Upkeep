@@ -4,6 +4,12 @@
 #   - Launch the bundled JRE with "-jar JDownloader.jar -update -norestart" and
 #     JVM headless mode. The update check/apply happens in the first seconds of
 #     startup; there is NO update-then-exit signal, so we bound the run ourselves.
+#   - It checks for updates before it starts the program itself, and says on
+#     its error output when that is done: "Launchstate: LAUNCHING_JD", then
+#     "Initialisation finished" (5 s in, 2026-12-25; the next check is an hour
+#     later). SettleSec seconds after that the pass ends: 9 of 13 December runs
+#     sat out the whole bound. Without those lines the bound applies. Its log
+#     files have the same lines, but only about a minute later.
 #   - If JDownloader is already running, a new launch just forwards its args over
 #     IPC to the existing instance and exits (no update, ambiguous exit code) -
 #     in that case we skip; an open JD self-updates on its own 10-minute cycle.
@@ -17,7 +23,10 @@ param(
     [string]$JDownloaderPath = '',
 
     # The community-standard bound; real updates complete within seconds.
-    [int]$TimeoutSec = 90
+    [int]$TimeoutSec = 90,
+
+    # Stop this long after JDownloader reports that its startup check is over.
+    [int]$SettleSec = 10
 )
 
 $ErrorActionPreference = 'Continue'
@@ -100,21 +109,44 @@ $beforeBuild = if (Test-Path -LiteralPath $buildJson) { Get-Content -LiteralPath
 $beforeHist  = if (Test-Path -LiteralPath $updateHistDir) { (Get-ChildItem -LiteralPath $updateHistDir -File).Count } else { 0 }
 
 Write-Host "[jdownloader] Running bounded self-update pass (max ${TimeoutSec}s)..."
+$launched = Get-Date
+$said = Join-Path $env:TEMP ('Upkeep_jd_' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 $proc = Start-Process -FilePath $java `
     -ArgumentList '-Djava.awt.headless=true', '-jar', "`"$jar`"", '-update', '-norestart' `
-    -WorkingDirectory $JDownloaderPath -WindowStyle Hidden -PassThru
+    -WorkingDirectory $JDownloaderPath -WindowStyle Hidden -PassThru `
+    -RedirectStandardOutput "$said.out" -RedirectStandardError "$said.err"
 
-if (-not $proc.WaitForExit($TimeoutSec * 1000)) {
+function Get-HistoryCount {
+    if (Test-Path -LiteralPath $updateHistDir) { @(Get-ChildItem -LiteralPath $updateHistDir -File).Count } else { 0 }
+}
+$deadline = $launched.AddSeconds($TimeoutSec)
+$quietSince = $null
+$history = -1
+$checked = $false
+while (-not $proc.WaitForExit(1000) -and (Get-Date) -lt $deadline) {
+    if (-not $quietSince) {
+        if ("$(Get-Content -LiteralPath "$said.err" -Raw -ErrorAction SilentlyContinue)" -match 'Launchstate: LAUNCHING_JD[\s\S]*Initialisation finished') { $quietSince = Get-Date }
+        continue
+    }
+    # An update being applied writes a new file here: start counting again.
+    $now = Get-HistoryCount
+    if ($history -ge 0 -and $now -ne $history) { $quietSince = Get-Date }
+    $history = $now
+    if (((Get-Date) - $quietSince).TotalSeconds -ge $SettleSec) { $checked = $true; break }
+}
+if (-not $proc.HasExited) {
     # The updater may have self-restarted into a NEW pid; stop the original,
     # then any java/javaw process rooted in the JDownloader folder.
     Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
     Get-Process java, javaw -ErrorAction SilentlyContinue |
         Where-Object { $_.Path -like "$JDownloaderPath*" } |
         Stop-Process -Force -ErrorAction SilentlyContinue
-    Write-Host "[jdownloader] Bounded window elapsed - updater terminated."
+    if ($checked) { Write-Host '[jdownloader] Update check finished - JDownloader closed again.' }
+    else { Write-Host "[jdownloader] Bounded window elapsed - updater terminated." }
 }
 
 Start-Sleep -Seconds 1
+Remove-Item -LiteralPath "$said.out", "$said.err" -Force -ErrorAction SilentlyContinue
 $afterBuild = if (Test-Path -LiteralPath $buildJson) { Get-Content -LiteralPath $buildJson -Raw } else { '' }
 $afterHist  = if (Test-Path -LiteralPath $updateHistDir) { (Get-ChildItem -LiteralPath $updateHistDir -File).Count } else { 0 }
 

@@ -183,6 +183,11 @@ vale entender:
   num PC que já está nela. O Chocolatey e o topgrade deixam em paz todo app que
   o winget acompanha, e o winget é encontrado mesmo quando a pasta dele falta no
   PATH.
+- **Execuções mais curtas (1.9.14).** Atualizações que não afetam umas às outras
+  agora rodam ao mesmo tempo. Uma execução sem nada para instalar levou 1 min 31 s
+  em um PC com Windows 11. Uma skill barrada pela auditoria de segurança não impede
+  mais a atualização das outras, e um app da Store preso pelo próprio serviço em
+  segundo plano consegue atualizar.
 - **Menos erros falsos (1.9.13).** Funciona com o topgrade 18. O RustDesk volta a atualizar depois do novo
   certificado dele, uma consulta ao GitHub que nunca responde não segura mais a
   execução, e uma atualização barrada pelo fornecedor ou por um programa em uso

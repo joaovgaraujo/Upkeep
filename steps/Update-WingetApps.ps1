@@ -793,7 +793,10 @@ $script:quickSteps = [ordered]@{
 # Not tailscale: `tailscale update` replaces the binary winget installed.
 # The main topgrade run decides on it from winget's list of tracked apps
 # (steps\Protect-InUsePackages.ps1).
-$script:quick = $null
+# MiKTeX's check took 19 of these steps' 41 seconds (2026-12-25), so it runs in
+# a topgrade of its own, next to the others.
+$script:quickApart = @('miktex')
+$script:quick = @()
 function Start-QuickTopgrade {
     param([string[]]$PendingIds)
     if (-not $TopgradeConfig -or -not (Test-Path -LiteralPath $TopgradeConfig)) { return }
@@ -809,37 +812,51 @@ function Start-QuickTopgrade {
         })
     if (-not $steps.Count) { return }
     $wrapper = Join-Path $PSScriptRoot 'Invoke-Topgrade.ps1'
-    $out = Join-Path $env:TEMP ("Upkeep_quicktg_{0}.txt" -f [guid]::NewGuid().ToString('N').Substring(0, 8))
-    $arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$wrapper`" -ConfigPath `"$TopgradeConfig`" -LogFile `"$out.log`" -TimeoutMin 15 -ExtraArguments `"--only $($steps -join ' ')`""
-    try {
-        $p = Start-Process -FilePath 'powershell.exe' -ArgumentList $arguments -WindowStyle Hidden -PassThru `
-            -RedirectStandardOutput $out -RedirectStandardError "$out.err" -ErrorAction Stop
-        # Read the handle now: without it, .NET reports no ExitCode once the
-        # process has exited ("exit ()" on the test laptop, 2026-11-07).
-        $null = $p.Handle
-        Write-Host "[topgrade] Running $($steps -join ', ') alongside winget."
-        $script:quick = [pscustomobject]@{ Process = $p; Out = $out; Steps = $steps }
-    } catch {}
+    $groups = @(
+        , @($steps | Where-Object { $script:quickApart -notcontains $_ })
+        , @($steps | Where-Object { $script:quickApart -contains $_ })
+    )
+    foreach ($group in $groups) {
+        if (-not $group.Count) { continue }
+        $out = Join-Path $env:TEMP ("Upkeep_quicktg_{0}.txt" -f [guid]::NewGuid().ToString('N').Substring(0, 8))
+        $arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$wrapper`" -ConfigPath `"$TopgradeConfig`" -LogFile `"$out.log`" -TimeoutMin 15 -ExtraArguments `"--only $($group -join ' ')`""
+        try {
+            $p = Start-Process -FilePath 'powershell.exe' -ArgumentList $arguments -WindowStyle Hidden -PassThru `
+                -RedirectStandardOutput $out -RedirectStandardError "$out.err" -ErrorAction Stop
+            # Read the handle now: without it, .NET reports no ExitCode once the
+            # process has exited ("exit ()" on the test laptop, 2026-11-07).
+            $null = $p.Handle
+            $script:quick += [pscustomobject]@{ Process = $p; Out = $out; Steps = $group }
+        } catch {}
+    }
+    if ($script:quick.Count) {
+        Write-Host "[topgrade] Running $(@($script:quick | ForEach-Object { $_.Steps }) -join ', ') alongside winget."
+    }
 }
 function Complete-QuickTopgrade {
-    if (-not $script:quick) { return }
-    $q = $script:quick
-    if (-not $q.Process.WaitForExit(15 * 60 * 1000)) { try { $q.Process.Kill() } catch {} }
-    # The wrapper's own log is UTF-8. Its redirected console output is in the
-    # hidden window's code page, which turned topgrade's lines and check marks
-    # into "??" and similar.
-    $lines = @(Get-Content -LiteralPath "$($q.Out).log" -Encoding UTF8 -ErrorAction SilentlyContinue)
-    if (-not $lines.Count) { $lines = @(Get-Content -LiteralPath $q.Out -ErrorAction SilentlyContinue) }
-    $lines += @(Get-Content -LiteralPath "$($q.Out).err" -ErrorAction SilentlyContinue)
-    Write-StepOutput ($lines | Where-Object { $_ -ne $null })
-    Write-StepOutput ("[topgrade] Done alongside winget: $($q.Steps -join ', ') (exit $($q.Process.ExitCode)).")
+    if (-not $script:quick.Count) { return }
+    $deadline = (Get-Date).AddMinutes(15)
+    $exit = 0
+    foreach ($q in $script:quick) {
+        $left = [math]::Max(0, [int]($deadline - (Get-Date)).TotalMilliseconds)
+        if (-not $q.Process.WaitForExit($left)) { try { $q.Process.Kill(); $null = $q.Process.WaitForExit(5000) } catch {} }
+        # The wrapper's own log is UTF-8. Its redirected console output is in the
+        # hidden window's code page, which turned topgrade's lines and check marks
+        # into "??" and similar.
+        $lines = @(Get-Content -LiteralPath "$($q.Out).log" -Encoding UTF8 -ErrorAction SilentlyContinue)
+        if (-not $lines.Count) { $lines = @(Get-Content -LiteralPath $q.Out -ErrorAction SilentlyContinue) }
+        $lines += @(Get-Content -LiteralPath "$($q.Out).err" -ErrorAction SilentlyContinue)
+        Write-StepOutput ($lines | Where-Object { $_ -ne $null })
+        Write-StepOutput ("[topgrade] Done alongside winget: $($q.Steps -join ', ') (exit $($q.Process.ExitCode)).")
+        if ($exit -eq 0) { $exit = $q.Process.ExitCode }
+        Remove-Item -LiteralPath $q.Out, "$($q.Out).err", "$($q.Out).log" -ErrorAction SilentlyContinue
+    }
     # The main topgrade run skips these.
     $tgDir = Join-Path $env:LOCALAPPDATA 'SystemUpdate'
     New-Item -ItemType Directory -Path $tgDir -Force | Out-Null
-    "--disable $($q.Steps -join ' ')" | Set-Content -LiteralPath (Join-Path $tgDir 'topgrade-quick-args.txt') -Encoding ASCII
+    "--disable $(@($script:quick | ForEach-Object { $_.Steps }) -join ' ')" | Set-Content -LiteralPath (Join-Path $tgDir 'topgrade-quick-args.txt') -Encoding ASCII
     # A failed step here must still show in the topgrade row.
-    "$($q.Process.ExitCode)" | Set-Content -LiteralPath (Join-Path $tgDir 'topgrade-quick-exit.txt') -Encoding ASCII
-    Remove-Item -LiteralPath $q.Out, "$($q.Out).err", "$($q.Out).log" -ErrorAction SilentlyContinue
+    "$exit" | Set-Content -LiteralPath (Join-Path $tgDir 'topgrade-quick-exit.txt') -Encoding ASCII
 }
 
 $reportDir = Join-Path $env:LOCALAPPDATA 'Upkeep\Reports'

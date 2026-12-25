@@ -69,5 +69,7 @@ if (Test-Path -LiteralPath $ConfigPath) {
 $arguments = '--config "' + $ConfigPath + '"'
 if ($ExtraArguments) { $arguments = "$arguments $ExtraArguments" }
 $code = Invoke-StreamedProcess -FilePath $Executable -Arguments $arguments -Tag 'topgrade' `
-    -LogFile $LogFile -TimeoutSec ($TimeoutMin * 60) -HeartbeatSec $HeartbeatSec
+    -LogFile $LogFile -TimeoutSec ($TimeoutMin * 60) -HeartbeatSec $HeartbeatSec `
+    -CollapsePattern '^\W*(\S+) has no GitHub metadata\. Run' `
+    -CollapseText "[topgrade] {0} skill(s) record no GitHub source, so gh does not update them; Upkeep's agent skills step looks after those that have another source."
 exit $code

@@ -43,7 +43,11 @@ function Invoke-StreamedProcess {
         [Parameter(Mandatory)][string]$Tag,
         [string]$LogFile,
         [int]$TimeoutSec = 2700,
-        [int]$HeartbeatSec = 300
+        [int]$HeartbeatSec = 300,
+        # Lines matching this (group 1 = a name) are counted, not shown, and
+        # end up in one line: CollapseText with {0} = count, {1} = the names.
+        [string]$CollapsePattern,
+        [string]$CollapseText
     )
 
     $psi = New-Object Diagnostics.ProcessStartInfo
@@ -70,6 +74,7 @@ function Invoke-StreamedProcess {
     $timedOut = $false
     # One pending ReadLineAsync per pipe; a completed task with a $null
     # result is end-of-stream.
+    $collapsed = New-Object System.Collections.Generic.List[string]
     $pipes = @(
         @{ Reader = $proc.StandardOutput; Task = $null; Done = $false },
         @{ Reader = $proc.StandardError; Task = $null; Done = $false }
@@ -86,7 +91,8 @@ function Invoke-StreamedProcess {
             if ($null -eq $line) {
                 $pipe.Done = $true
             } else {
-                Write-StepLine $line $LogFile
+                if ($CollapsePattern -and $line -match $CollapsePattern) { $collapsed.Add($Matches[1]) }
+                else { Write-StepLine $line $LogFile }
                 $lastOutput = Get-Date
                 $gotLine = $true
             }
@@ -118,6 +124,7 @@ function Invoke-StreamedProcess {
         if (-not $gotLine) { Start-Sleep -Milliseconds 100 }
     }
 
+    if ($collapsed.Count) { Write-StepLine ($CollapseText -f $collapsed.Count, ($collapsed -join ', ')) $LogFile }
     if ($timedOut) { return 1 }
     $proc.WaitForExit()
     $code = $proc.ExitCode

@@ -80,6 +80,10 @@ function Repair-SkillAccess {
     if (-not (Test-Path -LiteralPath $SkillsDir)) { return }
     $me = [Security.Principal.WindowsIdentity]::GetCurrent()
     $sid = $me.User
+    # "OWNER RIGHTS" gives the owner access too. graphify's installer leaves its
+    # references folder with that entry only (Python's mkdtemp sets it), and
+    # every run after a graphify update "repaired" it (10 runs since November).
+    $ownerRights = [Security.Principal.SecurityIdentifier]'S-1-3-4'
     $broken = @()
     $denied = @()
     $items = @(Get-ChildItem -LiteralPath $SkillsDir -Recurse -Force -ErrorAction SilentlyContinue -ErrorVariable denied)
@@ -87,10 +91,14 @@ function Repair-SkillAccess {
     foreach ($i in $items) {
         try {
             $acl = Get-Acl -LiteralPath $i.FullName -ErrorAction Stop
+            $isOwner = $acl.GetOwner([Security.Principal.SecurityIdentifier]) -eq $sid
             $mine = @($acl.Access | Where-Object {
                     $_.AccessControlType -eq 'Allow' -and
                     ($_.FileSystemRights -band [Security.AccessControl.FileSystemRights]::ReadData) -and
-                    $(try { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]) -eq $sid } catch { $false })
+                    $(try {
+                            $who = $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier])
+                            $who -eq $sid -or ($isOwner -and $who -eq $ownerRights)
+                        } catch { $false })
                 })
             if (-not $mine.Count) { $broken += $i.FullName }
         } catch { $broken += $i.FullName }
@@ -449,8 +457,12 @@ function Update-CliSkills {
             continue
         }
         if ($r.ExitCode -ne 0) {
-            $why = if ($r.ExitCode -eq 124) { 'no answer in 300 seconds' } else {
-                $lines = @($text -split "[\r\n]+" | Where-Object { $_ -match '\S' })
+            $lines = @($text -split "[\r\n]+" | Where-Object { $_ -match '\S' })
+            $why = if ($r.ExitCode -eq 124) {
+                # What it said last shows what it was waiting for.
+                $said = @("$($r.Output)" -replace '\x1b\[[0-9;?]*[A-Za-z]', '' -split "[\r\n]+" | Where-Object { $_ -match '\S' } | Select-Object -Last 3 | ForEach-Object { $_.Trim() })
+                "no answer in 300 seconds$(if ($said.Count) { "; its last output: $($said -join ' | ')" })"
+            } else {
                 $bad = @($lines | Where-Object { $_ -match 'Failed|Error' })
                 "$(if ($bad.Count) { $bad[0] } else { $lines | Select-Object -Last 1 })".Trim()
             }
@@ -594,6 +606,7 @@ if ($noSource.Count -and $script:fetchFailures -eq 0 -and (Get-Command gh -Error
     $looked = @{}
     $seen = Read-Json $lookPath
     if ($seen) { foreach ($p in $seen.PSObject.Properties) { $looked[$p.Name] = $p.Value } }
+    $published = @()
     foreach ($n in $noSource) {
         $prev = $looked[$n]
         if ($prev -and ((Get-Date) - [datetime]$prev.When).TotalDays -lt 7) { $hits = @($prev.Hits) }
@@ -607,9 +620,10 @@ if ($noSource.Count -and $script:fetchFailures -eq 0 -and (Get-Command gh -Error
                 } | Select-Object -First 3)
             $looked[$n] = [pscustomobject]@{ When = (Get-Date).ToString('o'); Hits = $hits }
         }
-        if ($hits.Count) {
-            Write-Log "[skills] $($n): no source set; GitHub has a skill of that name at $($hits -join ', '). To follow one, add it to AgentSkillSources in settings.json."
-        }
+        if ($hits.Count) { $published += "$n ($($hits[0]))" }
+    }
+    if ($published.Count) {
+        Write-Log "[skills] $($published.Count) skill(s) have no source set and are not updated, but GitHub has skills with the same names: $($published -join ', '). To follow one, add it to AgentSkillSources in settings.json."
     }
     try { ConvertTo-Json -InputObject ([pscustomobject]$looked) -Depth 4 | Set-Content -LiteralPath $lookPath -Encoding UTF8 } catch {}
 }

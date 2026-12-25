@@ -35,6 +35,10 @@
     set. Pinning and unpinning 9 packages one by one took longer than the rest
     of topgrade's Chocolatey step, for "upgraded 0/54 packages" (2026-12-24).
 
+    Hold also writes background-ok.txt when nothing left for topgrade can clash
+    with Windows Update or the agent skills step; the engine then starts both
+    next to topgrade.
+
     Processes are never killed: they belong to whatever the user is doing.
 
     Release: remove only the pins Hold added, and the extra-args file. A pin
@@ -50,6 +54,7 @@ $ErrorActionPreference = 'Continue'
 $heldPath = Join-Path $env:LOCALAPPDATA 'Upkeep\choco-held-pins.json'
 $extraPath = Join-Path $env:LOCALAPPDATA 'SystemUpdate\topgrade-extra-args.txt'
 $reportDir = Join-Path $env:LOCALAPPDATA 'Upkeep\Reports'
+$backgroundPath = Join-Path $env:LOCALAPPDATA 'SystemUpdate\background-ok.txt'
 # Portable user mode skips Chocolatey entirely (pins need administrator rights).
 $hasChoco = $env:UPKEEP_USER_MODE -ne '1' -and [bool](Get-Command choco -ErrorAction SilentlyContinue)
 
@@ -78,9 +83,19 @@ function Write-Manual {
         Set-Content -LiteralPath (Join-Path $reportDir "manual-updates-$Source.json") -Encoding UTF8
 }
 
-Remove-Item -LiteralPath $extraPath -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $extraPath, $backgroundPath -Force -ErrorAction SilentlyContinue
 Clear-HeldPins
 if ($Action -eq 'Release') { exit 0 }
+
+# `choco outdated` takes about 6 seconds; it runs while uv upgrades its tools.
+$chocoJob = $null
+if ($hasChoco -and (Get-Command choco).CommandType -eq 'Application') {
+    $chocoJob = [powershell]::Create().AddScript({
+            $lines = @(choco outdated --limit-output 2>$null)
+            [pscustomobject]@{ Lines = $lines; ExitCode = $LASTEXITCODE }
+        })
+    $chocoHandle = $chocoJob.BeginInvoke()
+}
 
 # ---- topgrade steps whose binary winget owns --------------------------------
 $tracked = @(Get-WingetTrackedIds)
@@ -126,13 +141,35 @@ function Save-ExtraArgs {
 }
 Save-ExtraArgs
 
+# Can Windows Update and the agent skills step run next to topgrade? Not when a
+# step there may use Windows Installer (Chocolatey, tailscale, wsl_update) or
+# writes the skills folder (gh's skills step, normally done during winget).
+function Save-BackgroundOk {
+    if ($hasChoco -and -not $tgDisable.Contains('chocolatey')) { return }
+    foreach ($s in @(@('tailscale', 'tailscale'), @('wsl_update', 'wsl'))) {
+        if (-not $tgDisable.Contains($s[0]) -and (Get-Command $s[1] -ErrorAction SilentlyContinue)) { return }
+    }
+    $quickPath = Join-Path $env:LOCALAPPDATA 'SystemUpdate\topgrade-quick-args.txt'
+    if ("$(Get-Content -LiteralPath $quickPath -Raw -ErrorAction SilentlyContinue)" -notmatch '\bgithub_cli_skills\b') { return }
+    New-Item -ItemType Directory -Path (Split-Path $backgroundPath) -Force | Out-Null
+    Set-Content -LiteralPath $backgroundPath -Value '1' -Encoding ascii
+}
+
 # ---- Git for Windows via Chocolatey ------------------------------------------
-if (-not $hasChoco) { exit 0 }
+if (-not $hasChoco) { Save-BackgroundOk; exit 0 }
 Remove-Item -LiteralPath (Join-Path $reportDir 'manual-updates-choco.json') -ErrorAction SilentlyContinue
 
 $outdated = @{}
-$outdatedLines = @(choco outdated --limit-output 2>$null)
-$outdatedKnown = $LASTEXITCODE -in @(0, 2)  # 2 = some are outdated (enhanced exit codes)
+if ($chocoJob) {
+    $listed = @(try { $chocoJob.EndInvoke($chocoHandle) } catch { }) | Select-Object -Last 1
+    $chocoJob.Dispose()
+    $outdatedLines = @(if ($listed) { $listed.Lines })
+    $outdatedCode = if ($listed) { $listed.ExitCode } else { 1 }
+} else {
+    $outdatedLines = @(choco outdated --limit-output 2>$null)
+    $outdatedCode = $LASTEXITCODE
+}
+$outdatedKnown = $outdatedCode -in @(0, 2)  # 2 = some are outdated (enhanced exit codes)
 foreach ($line in $outdatedLines) {
     $f = "$line" -split '\|'
     if ($f.Count -ge 3) { $outdated[$f[0].ToLower()] = [pscustomobject]@{ Current = $f[1]; Available = $f[2]; Pinned = ($f.Count -ge 4 -and $f[3] -eq 'true') } }
@@ -211,6 +248,7 @@ $skipChoco = $outdatedKnown -and -not $forChoco.Count
 if ($skipChoco) {
     [void]$tgDisable.Add('chocolatey')
     Save-ExtraArgs
+    Save-BackgroundOk
     Write-Host '[choco] Nothing for Chocolatey to update - its step is skipped this run.'
 }
 $left = @()
