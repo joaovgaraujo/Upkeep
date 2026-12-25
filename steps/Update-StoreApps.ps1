@@ -42,6 +42,7 @@ $failed = 0
 $updated = 0
 $notServiced = 0   # package exists but the Store won't service it
 $noUpdate = 0      # package is up to date
+$unchanged = 0     # the Store finished, but the version is the same
 $stillRunning = 0  # hit the per-app timeout, still downloading in background
 $script:inUse = @()  # open apps the Store could not replace (0x80073D02)
 $errorCodes = @{}  # HRESULT -> count, so odd failures are visible in the log
@@ -312,6 +313,12 @@ if ($queued.Count -gt 0) {
         } elseif ($result[$pfn] -eq 'canceled') {
             Write-Host "[store]   $($pfn): the Store canceled this update itself, version unchanged - it retries on its own."
             $stillRunning++
+        } elseif ($result[$pfn] -eq 'done') {
+            # Not queued: the Store installed the version that was already there
+            # (five apps on a test PC, 2026-12-25; Windows' deployment log shows
+            # each one registered again).
+            Write-Host "[store]   $($pfn): the Store finished, and the version is still $now."
+            $unchanged++
         } else {
             Write-Host "[store]   $($pfn): still queued in the Store, version unchanged - it finishes in the background or after a restart."
             $stillRunning++
@@ -321,6 +328,7 @@ if ($queued.Count -gt 0) {
 
 # --- Summary ---------------------------------------------------------------
 $parts = @("updated: $updated", "failed: $failed", "not serviced by the Store: $notServiced")
+if ($unchanged -gt 0) { $parts += "finished with the same version: $unchanged" }
 if ($stillRunning -gt 0) { $parts += "still queued in the Store: $stillRunning" }
 if ($script:inUse.Count -gt 0) { $parts += "open, listed for a manual update: $($script:inUse.Count)" }
 if (-not $searchWorked) { $parts += "already current: $noUpdate" }
@@ -331,7 +339,7 @@ if ($errorCodes.Count -gt 0) {
         ForEach-Object { "$($_.Key) x$($_.Value)" }) -join ', '
     Write-Host "[store] Non-fatal API results seen: $summary"
 }
-if ($updated -eq 0 -and $failed -eq 0 -and $stillRunning -eq 0 -and $script:inUse.Count -eq 0) {
+if ($updated -eq 0 -and $failed -eq 0 -and $unchanged -eq 0 -and $stillRunning -eq 0 -and $script:inUse.Count -eq 0) {
     Write-Host '[store] No Store apps needed updating this run.'
 }
 

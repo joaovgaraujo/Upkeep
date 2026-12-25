@@ -61,12 +61,15 @@ $relayPids = @(Get-CimInstance Win32_Process -Filter "Name = 'cmd.exe'" -ErrorAc
     ForEach-Object { $_.ProcessId })
 $envLines += "`$env:UPKEEP_RELAY_PID = '$($relayPids -join ',')'"
 
+# cmd writes the file itself. Through a PowerShell pipe, the runner waited for
+# every program that had inherited the pipe: one leftover topgrade kept a
+# finished update from ending (2026-12-25).
 $batLiteral = $BatPath.Replace("'", "''")
 @"
 `$env:DASHBOARD_RUN = '1'
 $($envLines -join "`n")
 `$env:UPKEEP_IN_DESKTOP = '1'
-& cmd.exe /c ('"{0}" < NUL' -f '$batLiteral') *>&1 | ForEach-Object { `$_.ToString() | Out-File -FilePath '$($out.Replace("'", "''"))' -Append -Encoding utf8 }
+& cmd.exe /c ('"{0}" < NUL > "{1}" 2>&1' -f '$batLiteral', '$($out.Replace("'", "''"))')
 `$code = `$LASTEXITCODE
 if (`$null -eq `$code) { `$code = 1 }
 Set-Content -LiteralPath '$($engineDone.Replace("'", "''"))' -Value `$code -Encoding ascii

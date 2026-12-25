@@ -835,11 +835,17 @@ function Start-QuickTopgrade {
 }
 function Complete-QuickTopgrade {
     if (-not $script:quick.Count) { return }
-    $deadline = (Get-Date).AddMinutes(15)
+    # Longer than the wrapper's own 15 minutes, so that it normally stops
+    # topgrade itself and says so in the log.
+    $deadline = (Get-Date).AddMinutes(17)
     $exit = 0
     foreach ($q in $script:quick) {
         $left = [math]::Max(0, [int]($deadline - (Get-Date)).TotalMilliseconds)
-        if (-not $q.Process.WaitForExit($left)) { try { $q.Process.Kill(); $null = $q.Process.WaitForExit(5000) } catch {} }
+        if (-not $q.Process.WaitForExit($left)) {
+            # The whole tree: killing only the wrapper left topgrade running for
+            # days, and an update started over SSH never ended (2026-12-25).
+            try { & taskkill.exe /T /F /PID $q.Process.Id 2>&1 | Out-Null; $null = $q.Process.WaitForExit(5000) } catch {}
+        }
         # The wrapper's own log is UTF-8. Its redirected console output is in the
         # hidden window's code page, which turned topgrade's lines and check marks
         # into "??" and similar.
@@ -919,6 +925,16 @@ function Add-KnownBlock {
         return $true
     }
     $false
+}
+# 0x80072EE7: the name of the download server did not resolve. winget shows only
+# "InternetOpenUrl() failed", so name the server (Antigravity CLI, 2026-12-25:
+# one host failed while every other download worked).
+function Write-NameNotResolved {
+    param([string]$Id, [int]$ExitCode, [string]$Output)
+    if ($ExitCode -ne -2147012889 -and $Output -notmatch '0x80072ee7') { return }
+    $server = [regex]::Match($Output, 'https?://([^/\s]+)').Groups[1].Value
+    if (-not $server) { $server = 'the download server' }
+    Write-Host "[winget]   $Id : this PC could not find the address of $server. If other downloads work, a DNS filter, the hosts file or a VPN may be blocking it."
 }
 # Packages whose installer returned success while Windows kept listing the old
 # version, recorded as id -> the version winget offered. Logitech G HUB does
@@ -1219,6 +1235,7 @@ foreach ($id in $stuck) {
                 }
                 if ($deelev.Status -ne 'TimedOut' -and (Add-KnownBlock -Id $id -ExitCode $code -Output $res)) { continue }
                 Write-Host "[winget]   $id : $($deelev.Status) - $res"
+                Write-NameNotResolved -Id $id -ExitCode $code -Output $res
             }
         }
         # Do not force an installer that explicitly rejects elevation, or start
@@ -1328,6 +1345,7 @@ foreach ($id in $stuck) {
     else {
         $short = ($res -split "`r?`n" | Where-Object { $_ -match '\S' } | Select-Object -Last 1)
         Write-Host "[winget]   $id : exit $code - $short"
+        Write-NameNotResolved -Id $id -ExitCode $code -Output $res
     }
 }
 

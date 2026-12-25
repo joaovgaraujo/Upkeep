@@ -88,7 +88,7 @@ Describe 'prerequisite progress streams while the job runs' {
 exit `$LASTEXITCODE
 "@
         $proc = Start-Step $runner @()
-        Wait-ForText $log 'Downloading KB0000001' | Should -BeTrue
+        Wait-ForText $log 'Downloading KB0000001' -TimeoutSec 60 | Should -BeTrue
         (Get-Content $log -Raw) | Should -Not -Match 'Installed KB0000001'
         $proc.WaitForExit(60000) | Should -BeTrue
     }

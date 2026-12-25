@@ -169,6 +169,42 @@ Describe 'Client worker output streams while the worker runs' {
     }
 }
 
+Describe 'topgrade questions nobody can answer' {
+    It 'turns off the breaking-changes question, in the config check too' {
+        # topgrade 18 asked "Continue?" in a hidden window until its time limit.
+        $fake = Join-Path $TestDrive 'asking-topgrade.cmd'
+        $seen = Join-Path $TestDrive 'seen.txt'
+        Set-Content $fake -Encoding Ascii -Value "@echo [%TOPGRADE_SKIP_BRKC_NOTIFY%]>> `"$seen`""
+        $conf = Join-Path $TestDrive 'ask.toml'; Set-Content $conf '[misc]'
+        $proc = Start-Step "$repoRoot\steps\Invoke-Topgrade.ps1" @('-ConfigPath', "`"$conf`"", '-Executable', "`"$fake`"")
+        $proc.WaitForExit(60000) | Should -BeTrue
+        @(Get-Content $seen) | Should -Be @('[true]', '[true]')
+    }
+    It 'ends topgrade itself, not only its wrapper, when the quick steps run too long' {
+        $ast = [Management.Automation.Language.Parser]::ParseFile("$repoRoot\steps\Update-WingetApps.ps1", [ref]$null, [ref]$null)
+        $fn = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Complete-QuickTopgrade' }, $true).Extent.Text
+        . ([scriptblock]::Create($fn.Replace('AddMinutes(17)', 'AddSeconds(-1)')))
+        function Write-StepOutput { }
+        $kidPid = Join-Path $TestDrive 'quick-kid.pid'
+        $wrapper = Join-Path $TestDrive 'quick-wrapper.ps1'
+        Set-Content $wrapper -Encoding Ascii -Value "`$k = Start-Process ping.exe -ArgumentList '-n 60 127.0.0.1' -WindowStyle Hidden -PassThru; `$k.Id | Set-Content '$kidPid'; `$k.WaitForExit()"
+        $p = Start-Process $windowsPowerShell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$wrapper`"" -WindowStyle Hidden -PassThru
+        $null = $p.Handle
+        Wait-ForText $kidPid '\d' | Should -BeTrue
+        $kid = [int](Get-Content $kidPid)
+        $script:quick = @([pscustomobject]@{ Process = $p; Out = (Join-Path $TestDrive 'quick.txt'); Steps = @('miktex') })
+        $local = $env:LOCALAPPDATA
+        try {
+            $env:LOCALAPPDATA = "$TestDrive"
+            Complete-QuickTopgrade
+        } finally { $env:LOCALAPPDATA = $local }
+        Start-Sleep -Milliseconds 500
+        $left = Get-Process -Id $kid -ErrorAction SilentlyContinue
+        if ($left) { Stop-Process -Id $kid -Force }
+        $left | Should -BeNullOrEmpty
+    }
+}
+
 Describe 'topgrade settings it cannot read' {
     It 'does not run topgrade when it rejects the config' {
         # A fake topgrade that rejects the config, as topgrade 18 did with no_retry.

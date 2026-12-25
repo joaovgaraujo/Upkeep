@@ -39,6 +39,11 @@ param(
 
 . (Join-Path $PSScriptRoot 'Stream-Process.ps1')
 
+# The first run of a new major version prints its breaking changes and asks
+# "Continue?" on the console. Nobody can answer in a hidden window, so every
+# topgrade run sat there until its time limit (topgrade 18, 2026-12-18 and -25).
+$env:TOPGRADE_SKIP_BRKC_NOTIFY = 'true'
+
 # topgrade 18 dropped two settings Upkeep wrote (2026-12). It printed
 # "Failed to deserialize" and ran every step with its defaults, winget and
 # Chocolatey included, which this run updates itself. A dry run of one step

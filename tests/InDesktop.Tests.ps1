@@ -24,6 +24,24 @@ Describe 'SSH relay, desktop side' {
         Get-Content (Join-Path $work 'out.txt') -Raw | Should -Match 'engine ran'
         (Get-Content (Join-Path $work 'engine_done.txt') -Raw).Trim() | Should -Be '3'
     }
+    It 'ends with the engine, not with a program the engine left running' {
+        $kid = Join-Path $TestDrive 'leave-one.ps1'
+        # Start-Process with a redirect passes on every inheritable handle.
+        Set-Content $kid -Encoding Ascii -Value "(Start-Process powershell.exe -ArgumentList '-NoProfile -Command `"Start-Sleep 40`"' -WindowStyle Hidden -PassThru -RedirectStandardOutput '$TestDrive\kid.out').Id | Set-Content '$TestDrive\kid.pid'"
+        $bat = New-FakeEngine @('@chcp 65001 >nul', "@powershell -NoProfile -ExecutionPolicy Bypass -File `"$kid`"", '@echo summary', '@exit /b 4')
+        $work = Join-Path $TestDrive 'relay leftover'
+        New-Item -ItemType Directory -Path $work -Force | Out-Null
+        $p = Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$script`" -BatPath `"$bat`" -WorkDir `"$work`""
+        try {
+            $p.WaitForExit(25000) | Should -BeTrue
+            Get-Process -Id ([int](Get-Content "$TestDrive\kid.pid")) -ErrorAction SilentlyContinue | Should -Not -BeNullOrEmpty
+            (Get-Content (Join-Path $work 'done.txt') -Raw).Trim() | Should -Be '4'
+            (Get-ChildItem $work -Filter 'chunk_*.txt' | ForEach-Object { [IO.File]::ReadAllText($_.FullName) }) -join '' | Should -Match 'summary'
+        } finally {
+            Stop-Process -Id ([int](Get-Content "$TestDrive\kid.pid")) -Force -ErrorAction SilentlyContinue
+            if (-not $p.HasExited) { & taskkill.exe /T /F /PID $p.Id 2>&1 | Out-Null }
+        }
+    }
     It 'hands the output over as numbered chunks of whole lines, then the exit code' {
         $bat = New-FakeEngine @(
             '@echo first line'
