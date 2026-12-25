@@ -217,3 +217,19 @@ Describe 'GitHub calls in the skills step have a time limit' {
         Get-Content "$repoRoot\steps\Update-AgentSkills.ps1" -Raw | Should -Not -Match '& gh '
     }
 }
+
+Describe 'Programs the agent skills step runs' {
+    It 'get no console input, so a question cannot wait for an answer' {
+        # In a window of its own: a test host without a console would pass anyway.
+        $script = Join-Path $TestDrive 'input.ps1'
+        @"
+`$ast = [Management.Automation.Language.Parser]::ParseFile('$repoRoot\steps\Update-AgentSkills.ps1', [ref]`$null, [ref]`$null)
+`$f = `$ast.Find({ param(`$n) `$n -is [Management.Automation.Language.FunctionDefinitionAst] -and `$n.Name -eq 'Invoke-Gh' }, `$true)
+. ([scriptblock]::Create(`$f.Extent.Text))
+`$r = Invoke-Gh @('-NoProfile', '-Command', '[Console]::IsInputRedirected') -Program powershell.exe
+"own=`$([Console]::IsInputRedirected) child=`$("`$(`$r.Output)".Trim())" | Set-Content '$TestDrive\input.txt'
+"@ | Set-Content $script
+        Start-Process $windowsPowerShell -WindowStyle Hidden -Wait -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$script`""
+        Get-Content "$TestDrive\input.txt" | Should -Be 'own=False child=True'
+    }
+}

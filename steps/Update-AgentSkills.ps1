@@ -109,14 +109,18 @@ function Repair-SkillAccess {
 
 # gh with a time limit. One `gh skill search` never returned and held the run
 # for 30 minutes (2026-12-12). Exit code 124 = stopped at the limit.
+# Input comes from an empty file: with the hidden window's console as input, the
+# skills CLI asked there whether to install a flagged skill and waited for the
+# whole limit (2026-12-25).
 function Invoke-Gh {
     param([string[]]$GhArgs, [int]$TimeoutSec = 60, [string]$Program = 'gh')
     $tmp = Join-Path $env:TEMP ('Upkeep_gh_' + [guid]::NewGuid().ToString('N').Substring(0, 8))
     try {
         $exe = (Get-Command $Program -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
         $quoted = $GhArgs | ForEach-Object { if ($_ -match '[\s&]') { "`"$_`"" } else { $_ } }
+        [IO.File]::WriteAllText("$tmp.in", '')
         $p = Start-Process -FilePath $exe -ArgumentList $quoted -PassThru -WindowStyle Hidden `
-            -RedirectStandardOutput "$tmp.out" -RedirectStandardError "$tmp.err" -ErrorAction Stop
+            -RedirectStandardInput "$tmp.in" -RedirectStandardOutput "$tmp.out" -RedirectStandardError "$tmp.err" -ErrorAction Stop
         $null = $p.Handle  # makes ExitCode readable after exit (PS 5.1)
         $code = 124
         if ($p.WaitForExit($TimeoutSec * 1000)) { $code = $p.ExitCode }
@@ -130,7 +134,7 @@ function Invoke-Gh {
     } catch {
         [pscustomobject]@{ ExitCode = 1; Output = ''; Error = $_.Exception.Message }
     } finally {
-        Remove-Item -LiteralPath "$tmp.out", "$tmp.err" -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath "$tmp.in", "$tmp.out", "$tmp.err" -Force -ErrorAction SilentlyContinue
     }
 }
 # git gives up on a connection that stalls, and never waits for a password.
