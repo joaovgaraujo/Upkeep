@@ -242,8 +242,11 @@ rem    See steps\Disable-DiscordAutostart.ps1 - it covers the machine-wide
 rem    HKLM\WOW6432Node Squirrel entry too, not just the per-user one. That
 rem    machine entry is why it kept coming back, and why Discord could open
 rem    twice at logon.
+rem    Not when the user left the apps out of this run.
+if not "%DASHBOARD_SKIP_APPS%"=="1" (
 echo [discord] Disabling Discord run-at-startup...
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0steps\Disable-DiscordAutostart.ps1"
+)
 
 rem -- Reboot safety: enforce outside the editable preference pin section.
 if not "%DASHBOARD_SKIP_APPS%"=="1" (
@@ -382,7 +385,7 @@ rem    run alongside winget; the topgrade run below skips them.
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0steps\Update-WingetApps.ps1" -LogFile "%LOGFILE%" -TopgradeConfig "%TGCONF%" -ExplicitListPath "%EXPLICIT_LIST%"
 rem 3 = everything winget can update was updated; the rest can't be updated
 rem unattended here and is listed at the end of the run - not an error.
-if "!errorLevel!"=="2" (set "WINGET_STATUS=skipped") else if "!errorLevel!"=="3" (set "WINGET_STATUS=ok - some apps need a manual update") else if not "!errorLevel!"=="0" set "WINGET_STATUS=error"
+if "!errorLevel!"=="2" (set "WINGET_STATUS=skipped") else if "!errorLevel!"=="3" (set "WINGET_STATUS=ok - some apps need a manual update") else if "!errorLevel!"=="4" (set "WINGET_STATUS=ok - some apps finish at the next restart") else if not "!errorLevel!"=="0" set "WINGET_STATUS=error"
 )
 
 rem -- Claude Code and Codex CLI, whatever installed them --------------------
@@ -538,14 +541,14 @@ set "STEAM_STATUS=error"
 set "GHUB_STATUS=error"
 set "RUSTDESK_STATUS=error"
 set "CLIENT_WAIT_SEC=4200"
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0steps\Wait-BackgroundStep.ps1" -PidFile "%CLIENT_PIDFILE%" -LogFile "%LOGFILE%" -Tag clients -TimeoutSec %CLIENT_WAIT_SEC%
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0steps\Wait-BackgroundStep.ps1" -PidFile "%CLIENT_PIDFILE%" -LogFile "%LOGFILE%" -Tag clients -StartGraceSec 30 -TimeoutSec %CLIENT_WAIT_SEC%
 if exist "%CLIENT_RESULTS%" for /f "usebackq tokens=1,2 delims==" %%A in ("%CLIENT_RESULTS%") do set "%%A=%%B"
 
 rem -- Launch Discord and Battle.net (after updates) ------------------------
 rem    Steam is deliberately absent here: the Steam step above already
 rem    relaunched it with -silent after patching its manifests.
 if not "%DASHBOARD_SKIP_APPS%"=="1" if not "%DASHBOARD_SKIP_OTHER_APPS%"=="1" (
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0steps\Start-Launchers.ps1" -Only Discord,Battlenet
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0steps\Start-Launchers.ps1" -Only Discord,Battlenet -SettleSec 12
 if not "!errorLevel!"=="0" echo [warn] Some chat clients could not be started - see the [launch] lines above.
 )
 
@@ -723,7 +726,7 @@ if "%INTERACTIVE%"=="1" (
 )
 rem Return failure when a selected step failed; the summary keeps the details.
 set "FINAL_RC=0"
-for %%S in ("%WINGET_STATUS%" "%TOPGRADE_STATUS%" "%WU_STATUS%" "%FU_STATUS%" "%STORE_STATUS%" "%JD_STATUS%" "%STEAM_STATUS%" "%NVIDIA_STATUS%") do (
+for %%S in ("%WINGET_STATUS%" "%AICLI_STATUS%" "%SKILLS_STATUS%" "%GHUB_STATUS%" "%RUSTDESK_STATUS%" "%TOPGRADE_STATUS%" "%WU_STATUS%" "%FU_STATUS%" "%STORE_STATUS%" "%JD_STATUS%" "%STEAM_STATUS%" "%NVIDIA_STATUS%") do (
     for /f "tokens=1" %%E in ("%%~S") do if /i "%%E"=="error" set "FINAL_RC=1"
 )
 exit /b %FINAL_RC%

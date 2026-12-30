@@ -545,7 +545,7 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
 name = "dashboard_core"
-version = "1.9.15"
+version = "1.10.0"
 dependencies = [
  "eframe",
  "egui",
@@ -2914,6 +2914,17 @@ name = "unicode-width"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4ac048d71ede7ee76d585517add45da530660ef4390e49b098733c6e897f254"
+
+[[package]]
+name = "upkeep_monitor"
+version = "1.10.0"
+dependencies = [
+ "embed-manifest",
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
+ "winresource",
+]
 
 [[package]]
 name = "url"

@@ -16,6 +16,7 @@ pub mod choices;
 pub mod drivers;
 pub mod engine;
 pub mod i18n;
+pub mod monitor;
 pub mod optimize;
 pub mod pins;
 pub mod progress;

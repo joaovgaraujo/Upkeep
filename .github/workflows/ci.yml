@@ -26,15 +26,15 @@ jobs:
           workspaces: gui
 
       - name: Check formatting
-        run: cargo fmt --check
+        run: cargo fmt --all --check
         working-directory: gui
 
       - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
         working-directory: gui
 
       - name: Test
-        run: cargo test
+        run: cargo test --workspace
         working-directory: gui
 
       - name: Test update orchestration without running real updaters
@@ -45,7 +45,7 @@ jobs:
           Invoke-Pester -Path ./tests -CI
 
       - name: Build release
-        run: cargo build --release
+        run: cargo build --release --workspace
         working-directory: gui
 
       # Guards the build.rs contract: the version resource must not contain a
@@ -54,13 +54,13 @@ jobs:
       - name: Verify version resource
         shell: pwsh
         run: |
-          $vi = (Get-Item gui\target\release\Upkeep.exe).VersionInfo
           $fields = 'CompanyName','FileDescription','ProductName','OriginalFilename','InternalName'
-          foreach ($f in $fields) {
+          foreach ($exe in 'Upkeep.exe','UpkeepMonitor.exe') { foreach ($f in $fields) {
+            $vi = (Get-Item gui\target\release\$exe).VersionInfo
             $v = $vi.$f
             if ([string]::IsNullOrWhiteSpace($v)) { throw "Version resource field '$f' is empty" }
             if ($v -match '(?i)\b(install|setup|update|patch)') {
               throw "Version resource field '$f' contains a UAC trigger word: $v"
             }
-            Write-Host "  $f = $v"
-          }
+            Write-Host "  $exe $f = $v"
+          } }

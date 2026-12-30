@@ -414,7 +414,12 @@ try {
         $null = Wait-Job $wuJob -Timeout $wait
         $lines = @(Receive-Job $wuJob -ErrorAction SilentlyContinue | ForEach-Object { "$_".TrimEnd() } | Where-Object { $_ })
         foreach ($line in $lines) { if ($line -ne 'not-offered') { Write-FeatureLine $line } }
-        $offered = $lines.Count -gt 0 -and $lines -notcontains 'not-offered' -and $wuJob.State -ne 'Failed'
+        # Still working when the time ran out: it is neither installed nor
+        # safe to install a second time from the package below.
+        if ($wuJob.State -eq 'Running') {
+            throw "Windows Update was still installing $EnablementKB when the time limit was reached. Run the update again after a restart."
+        }
+        $offered = $lines.Count -gt 0 -and $lines -notcontains 'not-offered' -and $wuJob.State -eq 'Completed'
     } finally {
         Stop-Job $wuJob -ErrorAction SilentlyContinue
         Remove-Job $wuJob -Force -ErrorAction SilentlyContinue

@@ -108,7 +108,10 @@ if ($appIds.Count -eq 0) {
 
 # --- 3. Relaunch Steam quietly ---
 Write-Host '[steam] Starting Steam in silent mode...'
-Start-Process -FilePath $steamExe -ArgumentList '-silent'
+# Through the launcher step: this process is elevated, and Steam and every game
+# started from it would run as administrator too.
+& (Join-Path $PSScriptRoot 'Start-Launchers.ps1') -Only Steam -SettleSec 1
+if (-not (Get-Process -Name steam -ErrorAction SilentlyContinue)) { Start-Process -FilePath $steamExe -ArgumentList '-silent' }
 Start-Sleep -Seconds $StartupGraceSec
 
 # --- 4. Poll until idle (debounced) or budget exhausted ---

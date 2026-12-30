@@ -39,6 +39,28 @@ param(
 
 . (Join-Path $PSScriptRoot 'Stream-Process.ps1')
 
+# OpenCode starts a local server to update its plugins, always on the same port
+# (28894 on 2026-12-30). Windows reserves blocks of ports, different ones after
+# a restart (Hyper-V, WSL), and OpenCode then fails until it is given another.
+# That is a setting of the user's, so it is listed for them. True when it is the
+# only thing that failed.
+function Test-OnlyOpenCodePort {
+    param([string[]]$Lines)
+    $plain = @($Lines | ForEach-Object { $_ -replace '\x1b\[[0-9;]*m', '' })
+    $failed = @($plain | Where-Object { $_ -match '^\s*(.+?): FAILED\s*$' })
+    if ($failed.Count -ne 1 -or $failed[0] -notmatch '^\s*OpenCode:') { return $false }
+    [bool]($plain -match 'Managed service port \d+ .*range Windows reserves')
+}
+# A port outside the blocks Windows reserves now and the range it hands out.
+function Get-UnreservedPort {
+    param([string[]]$Netsh)
+    $blocks = @($Netsh | ForEach-Object { if ($_ -match '^\s*(\d+)\s+(\d+)') { , @([int]$Matches[1], [int]$Matches[2]) } })
+    foreach ($port in 14096, 18096, 22096, 24096, 26096) {
+        if (-not @($blocks | Where-Object { $port -ge $_[0] -and $port -le $_[1] }).Count) { return $port }
+    }
+    14096
+}
+
 # The first run of a new major version prints its breaking changes and asks
 # "Continue?" on the console. Nobody can answer in a hidden window, so every
 # topgrade run sat there until its time limit (topgrade 18, 2026-12-18 and -25).
@@ -73,8 +95,19 @@ if (Test-Path -LiteralPath $ConfigPath) {
 
 $arguments = '--config "' + $ConfigPath + '"'
 if ($ExtraArguments) { $arguments = "$arguments $ExtraArguments" }
-$code = Invoke-StreamedProcess -FilePath $Executable -Arguments $arguments -Tag 'topgrade' `
+$lines = New-Object System.Collections.Generic.List[string]
+$code = Invoke-StreamedProcess -Capture $lines -FilePath $Executable -Arguments $arguments -Tag 'topgrade' `
     -LogFile $LogFile -TimeoutSec ($TimeoutMin * 60) -HeartbeatSec $HeartbeatSec `
     -CollapsePattern '^\W*(\S+) has no GitHub metadata\. Run' `
     -CollapseText "[topgrade] {0} skill(s) record no GitHub source, so gh does not update them; Upkeep's agent skills step looks after those that have another source."
+if ($code -ne 0 -and (Test-OnlyOpenCodePort $lines)) {
+    $port = Get-UnreservedPort @(netsh interface ipv4 show excludedportrange protocol=tcp 2>$null)
+    $dir = Join-Path $env:LOCALAPPDATA 'Upkeep\Reports'
+    New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    ConvertTo-Json -InputObject @([pscustomobject]@{ Source = 'opencode'; Id = 'opencode'; Name = 'OpenCode plugins'
+            Reason = 'Windows has reserved the network port OpenCode uses, so OpenCode could not start to update them'
+            Fix = "Run: opencode service set port $port" }) | Set-Content -LiteralPath (Join-Path $dir 'manual-updates-opencode.json') -Encoding UTF8
+    Write-StepLine '[topgrade] Only OpenCode failed, because of a network port Windows has reserved - listed at the end of the run.' $LogFile
+    $code = 0
+}
 exit $code

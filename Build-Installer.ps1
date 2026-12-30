@@ -19,7 +19,7 @@ if (-not $SkipCargoBuild) {
     Write-Host '[build] cargo build --release...'
     Push-Location (Join-Path $root 'gui')
     try {
-        & $cargo build --release --locked
+        & $cargo build --release --locked --workspace
         if ($LASTEXITCODE -ne 0) { throw "cargo build failed with exit code $LASTEXITCODE" }
     }
     finally { Pop-Location }
@@ -27,6 +27,8 @@ if (-not $SkipCargoBuild) {
 
 $exe = Join-Path $root 'gui\target\release\Upkeep.exe'
 if (-not (Test-Path $exe)) { throw "GUI exe not found: $exe" }
+
+if (-not (Test-Path (Join-Path $root 'gui\target\release\UpkeepMonitor.exe'))) { throw 'UpkeepMonitor.exe not found; build with --workspace' }
 
 # Locate ISCC (Inno Setup 6): PATH, per-user install, then machine-wide
 $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source

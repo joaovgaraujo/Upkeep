@@ -66,6 +66,11 @@ pub struct SummaryData {
     pub steam: Option<String>,
     pub jdownloader: Option<String>,
     pub ea_app: Option<String>,
+    pub ai_clis: Option<String>,
+    pub agent_skills: Option<String>,
+    pub ghub: Option<String>,
+    pub rustdesk: Option<String>,
+    pub nvidia: Option<String>,
     pub duration: Option<String>,
     pub log_path: Option<String>,
 }
@@ -122,14 +127,14 @@ pub enum AppEvent {
     AgentSkills(Result<Vec<crate::updates::AgentSkill>, String>),
     LogLine(String),
     CategoryStatus(Category, Status),
-    Summary(SummaryData),
+    Summary(Box<SummaryData>),
     EngineExited(EngineExit),
     /// Reserved for a future background/periodic reboot poll; today the
     /// dashboard checks the registry synchronously on the UI thread (it's a
     /// handful of fast key lookups) on startup and before each run.
     #[allow(dead_code)]
     RebootStatus(RebootFlags),
-    DriverList(Vec<DriverEntry>),
+    DriverList(Result<Vec<DriverEntry>, String>),
     InstalledApps(Vec<crate::system::InstalledApp>),
     ServiceList(Result<Vec<crate::system::ServiceEntry>, String>),
     StartupList(Result<Vec<crate::system::StartupEntry>, String>),
@@ -199,6 +204,11 @@ fn parse_summary(text: &str) -> SummaryData {
                 "windows update" => data.windows_update = Some(value),
                 "feature update" => data.feature_update = Some(value),
                 "ea app" => data.ea_app = Some(value),
+                "ai clis" => data.ai_clis = Some(value),
+                "agent skills" => data.agent_skills = Some(value),
+                "g hub" => data.ghub = Some(value),
+                "rustdesk" => data.rustdesk = Some(value),
+                "nvidia driver" => data.nvidia = Some(value),
                 "duration" => data.duration = Some(value),
                 "store" => data.store = Some(value),
                 "steam" | "steam games" => data.steam = Some(value),
@@ -437,7 +447,7 @@ fn run_and_stream(
     // mid-block); parse what we have so partial info still surfaces.
     if state.in_summary && !state.summary_lines.is_empty() {
         let text = state.summary_lines.join("\n");
-        let _ = tx.send(AppEvent::Summary(parse_summary(&text)));
+        let _ = tx.send(AppEvent::Summary(Box::new(parse_summary(&text))));
     }
 
     let _ = tx.send(AppEvent::EngineExited(exit));
@@ -517,7 +527,7 @@ fn process_line(
         state.summary_lines.push(display.clone());
         state.in_summary = false;
         let text = state.summary_lines.join("\n");
-        let _ = tx.send(AppEvent::Summary(parse_summary(&text)));
+        let _ = tx.send(AppEvent::Summary(Box::new(parse_summary(&text))));
         state.summary_deadline = Some(Instant::now() + POST_SUMMARY_GRACE);
     } else if state.in_summary {
         state.summary_lines.push(display.clone());
@@ -544,6 +554,11 @@ mod tests {
   Store           : ok
   Steam games     : ok
   JDownloader     : skipped
+  AI CLIs         : not installed
+  Agent skills    : error
+  G HUB           : ok
+  RustDesk        : skipped
+  NVIDIA driver   : checked
   EA app          : n/a
 ----------------------------------------
   Log: C:\\Users\\me\\Documents\\SystemUpdateLogs\\Topgrade_20260101_010101.log
@@ -561,6 +576,11 @@ mod tests {
         assert_eq!(data.steam.as_deref(), Some("ok"));
         assert_eq!(data.jdownloader.as_deref(), Some("skipped"));
         assert_eq!(data.ea_app.as_deref(), Some("n/a"));
+        assert_eq!(data.ai_clis.as_deref(), Some("not installed"));
+        assert_eq!(data.agent_skills.as_deref(), Some("error"));
+        assert_eq!(data.ghub.as_deref(), Some("ok"));
+        assert_eq!(data.rustdesk.as_deref(), Some("skipped"));
+        assert_eq!(data.nvidia.as_deref(), Some("checked"));
         assert!(data
             .log_path
             .unwrap()
@@ -641,7 +661,7 @@ mod tests {
         let summaries: Vec<&SummaryData> = events
             .iter()
             .filter_map(|e| match e {
-                AppEvent::Summary(d) => Some(d),
+                AppEvent::Summary(d) => Some(&**d),
                 _ => None,
             })
             .collect();

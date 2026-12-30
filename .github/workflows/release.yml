@@ -36,7 +36,7 @@ jobs:
           workspaces: gui
 
       - name: Test
-        run: cargo test --locked
+        run: cargo test --locked --workspace
         working-directory: gui
 
       - name: Test PowerShell orchestration
@@ -47,13 +47,13 @@ jobs:
           Invoke-Pester -Path ./tests -CI
 
       - name: Build exe
-        run: cargo build --release --locked
+        run: cargo build --release --locked --workspace
         working-directory: gui
 
       # The no-admin exe (cargo feature "portable", asInvoker manifest), in
       # its own target dir so it does not overwrite Upkeep.exe.
       - name: Build no-admin exe
-        run: cargo build --release --locked --features portable --target-dir target/noadmin
+        run: cargo build --release --locked --workspace --features portable --target-dir target\noadmin
         working-directory: gui
 
       # ---- Sign the application exe ------------------------------------

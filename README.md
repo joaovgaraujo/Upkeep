@@ -29,12 +29,36 @@ needs it. That has consequences worth understanding:
   those features.
 - **It auto-installs tooling** it depends on: Chocolatey, topgrade, and the
   `PSWindowsUpdate` PowerShell module.
-- **Game launchers started from Upkeep inherit administrator rights** for the
-  session, and so do games launched from them. If that matters to you, start
-  launchers yourself instead of using the launcher step.
+- **Game launchers are started without administrator rights**, through a
+  scheduled task. If Windows refuses that task, they start as administrator
+  for the session, and so do games launched from them; the log says so.
+
+## Update monitor (1.10.0)
+
+Turn on **Tell me when there are updates** on the Update page or in the gear
+menu. A small program, `UpkeepMonitor.exe`, then starts when you sign in and
+shows an icon next to the clock. Every 6 hours it looks for:
+
+- app updates in winget, leaving out pinned and ignored apps;
+- Windows updates found by Windows' own last scan;
+- a new Upkeep release on GitHub.
+
+It shows one notification for each new version, and the icon has an orange dot
+while updates are pending. It runs without administrator rights and never
+installs anything; clicking the notification opens Upkeep. It does not check
+while an update is running or while battery saver is on.
+
+It is off by default. To turn it off again, use the same switch or right-click
+the icon. To check more or less often, change `Hours` in
+`%LOCALAPPDATA%\Upkeep\monitor.json`.
 
 ## Defaults you may want to change
 
+- **Updates blocked by an open program finish at the next start (1.10.0).**
+  Upkeep saves the installer in `Program Files\Upkeep\Pending`, checks it
+  against winget's SHA-256, and the scheduled task `Upkeep Pending Installs`
+  runs it as SYSTEM when Windows starts. The task removes itself when done.
+  Delete it in Task Scheduler to cancel. Only apps installed for all users.
 - **Full updates are the default (1.7.0).** Windows Update, Microsoft Store,
   Steam, developer tools and other supported updaters start selected alongside
   WinGet apps. Check available apps, then **Review and update**. Services detect

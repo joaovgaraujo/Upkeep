@@ -298,12 +298,18 @@ Start-Launcher -Key 'EA' -Label 'EA app' `
         (Join-Path $programFiles 'Electronic Arts\EA Desktop\EA Desktop\EADesktop.exe')
     ) -UiProcesses @('EADesktop', 'EALauncher') -AlreadyRunning @('EADesktop')
 
-# Epic: -silent is what Epic's own "run at startup" entry uses.
+# Epic: -silent is what Epic's own "run at startup" entry uses. The new
+# launcher (2026-12, per account) is left to the user: no silent switch is
+# known for it.
+if ((-not $Only -or $Only -contains 'Epic') -and (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'Epic Games\Launcher\EpicGamesLauncher.exe'))) {
+    Write-Host "[launch] Epic's new launcher updates itself when you open it - not started."
+} else {
 Start-Launcher -Key 'Epic' -Label 'Epic Games Launcher' -Arguments @('-silent') `
     -Paths @(
         (Join-Path $programFiles 'Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe'),
         (Join-Path $programFilesX86 'Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe')
     ) -UiProcesses @('EpicGamesLauncher') -AlreadyRunning @('EpicGamesLauncher')
+}
 
 # Discord: Update.exe is the Squirrel stub that self-updates then launches
 # Discord.exe; --process-start-args forwards --start-minimized to it.
@@ -319,7 +325,7 @@ Start-Launcher -Key 'Battlenet' -Label 'Battle.net' `
         (Join-Path $programFiles 'Battle.net\Battle.net Launcher.exe')
     ) -UiProcesses @('Battle.net', 'Battle.net Launcher') -AlreadyRunning @('Battle.net')
 
-if ($script:WatchPids.Count -eq 0) {
+if ($script:WatchPids.Count -eq 0 -and $script:WatchNames.Count -eq 0) {
     # Nothing was actually started, so there is no window to chase - skip the
     # settle loop rather than idling for $SettleSec doing nothing.
     Write-Host '[launch] Nothing new to start.'

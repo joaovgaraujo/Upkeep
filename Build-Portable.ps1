@@ -38,9 +38,9 @@ if (-not $SkipCargoBuild) {
     Push-Location (Join-Path $root 'gui')
     try {
         if ($NoAdmin) {
-            & $cargo build --release --locked --features portable --target-dir (Join-Path $root $targetDir)
+            & $cargo build --release --locked --workspace --features portable --target-dir (Join-Path $root $targetDir)
         } else {
-            & $cargo build --release --locked
+            & $cargo build --release --locked --workspace
         }
         if ($LASTEXITCODE -ne 0) { throw "cargo build failed with exit code $LASTEXITCODE" }
     }
@@ -61,6 +61,7 @@ New-Item -ItemType Directory -Path (Join-Path $dist 'steps') -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $dist 'presets') -Force | Out-Null
 
 Copy-Item $exe (Join-Path $dist $exeName)
+Copy-Item (Join-Path (Split-Path $exe) 'UpkeepMonitor.exe') $dist
 Copy-Item (Join-Path $root 'SystemUpdate_Topgrade.bat') $dist
 Copy-Item (Join-Path $root 'steps\*.ps1') (Join-Path $dist 'steps')
 Copy-Item (Join-Path $root 'apps.json') $dist
@@ -92,6 +93,8 @@ a second console.
 
 Contents:
 - Upkeep.exe - the dashboard (single exe, no install)
+- UpkeepMonitor.exe - optional icon next to the clock that tells you about
+  updates; turn it on in Upkeep
 - SystemUpdate_Topgrade.bat - the update engine (also runnable standalone)
 - steps\ - Store / Steam games / JDownloader update steps
 - Install-Apps.ps1 + apps.json + presets\ - new-PC app installer

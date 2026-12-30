@@ -18,6 +18,19 @@ function Get-FolderProcesses {
         Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) })
 }
 
+# Processes that have one of these DLLs loaded, from Windows' own tasklist
+# (with /fo csv its rows look the same in every language).
+function Get-ModuleUsers {
+    param([Parameter(Mandatory)][string[]]$Module)
+    $seen = @{}
+    foreach ($m in $Module) {
+        foreach ($row in @(& "$env:SystemRoot\System32\tasklist.exe" /m $m /fo csv /nh 2>$null)) {
+            if ("$row" -match '^"([^"]+)","(\d+)",') { $seen[$Matches[2]] = [pscustomobject]@{ Name = $Matches[1] } }
+        }
+    }
+    @($seen.Values)
+}
+
 # "bash.exe x42, sleep.exe x10, ssh.exe". Listing every PID made one log line
 # run to 120 entries when terminals had left Git Bash helpers behind.
 function Format-ProcessCounts {

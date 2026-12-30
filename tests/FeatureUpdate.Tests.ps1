@@ -110,6 +110,27 @@ exit `$LASTEXITCODE
         $text | Should -Match 'did not complete'
     }
 
+    It 'never calls the feature update installed when its time ran out' {
+        $log = Join-Path $TestDrive 'late.log'
+        $runner = Join-Path $TestDrive 'feature-late-runner.ps1'
+        # A copy whose shortest wait is 3 seconds instead of 60.
+        $short = Join-Path $TestDrive 'Invoke-FeatureUpdate.ps1'
+        Copy-Item (Join-Path $repoRoot 'steps\Stream-Process.ps1') $TestDrive
+        (Get-Content $featureStep -Raw).Replace('[math]::Max(60, ($deadline - (Get-Date)).TotalSeconds)', '3') | Set-Content $short -Encoding UTF8
+        Set-Content $runner -Value @"
+& '$short' -LogFile '$log' -TargetBuild 99999 -SupportedBuilds $script:currentBuild ``
+    -PrerequisiteUbr 0 -KeepDeferralPolicy -ReportDir '$TestDrive\reports' ``
+    -EnablementJobBody { 'Downloading'; Start-Sleep -Seconds 60 }
+exit `$LASTEXITCODE
+"@
+        $proc = Start-Step $runner @()
+        $proc.WaitForExit(60000) | Should -BeTrue
+        $proc.ExitCode | Should -Be 1
+        $text = Get-Content $log -Raw
+        $text | Should -Match 'still installing'
+        $text | Should -Not -Match 'is installed; the build'
+    }
+
     It 'lists the prerequisite for a manual update when Windows Update offered nothing' {
         $log = Join-Path $TestDrive 'not-offered.log'
         $reports = Join-Path $TestDrive 'not-offered-reports'

@@ -34,7 +34,17 @@ if (-not $items.Count) { exit 0 }
 
 Write-Host ''
 Write-Host '----------------------------------------'
-Write-Host "  Needs a manual update ($($items.Count)) - not errors, automatic updates can't handle these here:"
+# Saved by steps\Pending.ps1; nothing for the user to do but restart sometime.
+$atStart = @($items | Where-Object { $_.AtStart })
+$items = @($items | Where-Object { -not $_.AtStart })
+if ($atStart.Count) {
+    Write-Host "  Installed when Windows next starts ($($atStart.Count)) - a program was using them:"
+    foreach ($i in $atStart) {
+        Write-Host "    - $($i.Name) [$($i.Id)] $($i.Current) -> $($i.Available)"
+        Write-Host "        Why: $($i.Reason)"
+    }
+}
+if ($items.Count) { Write-Host "  Needs a manual update ($($items.Count)) - not errors, automatic updates can't handle these here:" }
 foreach ($i in $items) {
     $move = if ($i.Current -and $i.Available) { " $($i.Current) -> $($i.Available)" } else { '' }
     Write-Host "    - $($i.Name) [$($i.Id)]$move"

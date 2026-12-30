@@ -115,6 +115,8 @@ $proc = Start-Process -FilePath $java `
     -ArgumentList '-Djava.awt.headless=true', '-jar', "`"$jar`"", '-update', '-norestart' `
     -WorkingDirectory $JDownloaderPath -WindowStyle Hidden -PassThru `
     -RedirectStandardOutput "$said.out" -RedirectStandardError "$said.err"
+# Read the handle now: without it .NET reports no ExitCode later.
+$null = $proc.Handle
 
 function Get-HistoryCount {
     if (Test-Path -LiteralPath $updateHistDir) { @(Get-ChildItem -LiteralPath $updateHistDir -File).Count } else { 0 }
@@ -134,6 +136,8 @@ while (-not $proc.WaitForExit(1000) -and (Get-Date) -lt $deadline) {
     $history = $now
     if (((Get-Date) - $quietSince).TotalSeconds -ge $SettleSec) { $checked = $true; break }
 }
+# It may also end by itself, which is only a finished check when it says so.
+if ($proc.HasExited -and $proc.ExitCode -eq 0) { $checked = $true }
 if (-not $proc.HasExited) {
     # The updater may have self-restarted into a NEW pid; stop the original,
     # then any java/javaw process rooted in the JDownloader folder.
@@ -152,7 +156,11 @@ $afterHist  = if (Test-Path -LiteralPath $updateHistDir) { (Get-ChildItem -Liter
 
 if ($afterBuild -ne $beforeBuild -or $afterHist -gt $beforeHist) {
     Write-Host '[jdownloader] Update applied (build.json changed / new updatehistory log).'
-} else {
+} elseif ($checked) {
     Write-Host '[jdownloader] No update applied (already current).'
+} else {
+    # Not an error: JDownloader also updates itself while it is open.
+    Write-Host '[jdownloader] Could not tell whether there is an update: its check did not finish. It looks again when you open it.'
+    exit 2
 }
 exit 0

@@ -2,7 +2,7 @@
 ; Build with Build-Installer.ps1 (or: ISCC.exe installer\Upkeep.iss)
 
 #define MyAppName "Upkeep"
-#define MyAppVersion "1.9.15"
+#define MyAppVersion "1.10.0"
 #define MyAppExeName "Upkeep.exe"
 #define MyOutputBase "Upkeep-Setup"
 
@@ -54,6 +54,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "..\gui\target\release\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+; restartreplace: another signed-in user's monitor can still hold the file.
+Source: "..\gui\target\release\UpkeepMonitor.exe"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete
 Source: "..\SystemUpdate_Topgrade.bat"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\steps\*.ps1"; DestDir: "{app}\steps"; Flags: ignoreversion
 Source: "..\apps.json"; DestDir: "{app}"; Flags: ignoreversion
@@ -79,8 +81,31 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent shellexec
 
+[UninstallRun]
+Filename: "{app}\UpkeepMonitor.exe"; Parameters: "--quit"; Flags: runhidden skipifdoesntexist; RunOnceId: "QuitMonitor"
+Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /F /TN ""Upkeep Pending Installs"""; Flags: runhidden; RunOnceId: "PendingInstalls"
+
+[Code]
+// The monitor runs from the program folder, so close it before its file is
+// replaced. Upkeep starts it again the next time it opens.
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Code: Integer;
+begin
+  if (CurStep = ssInstall) and FileExists(ExpandConstant('{app}\UpkeepMonitor.exe')) then
+    Exec(ExpandConstant('{app}\UpkeepMonitor.exe'), '--quit', '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usPostUninstall then
+    RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'UpkeepMonitor');
+end;
+
 [UninstallDelete]
 ; Files the app creates at runtime next to itself
 Type: files; Name: "{app}\settings.json"
+; Installers saved for the next start (steps\Pending.ps1)
+Type: filesandordirs; Name: "{app}\Pending"
 Type: files; Name: "{app}\SystemUpdate_Topgrade.bat.bak"
 Type: filesandordirs; Name: "{app}\Logs"

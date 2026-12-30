@@ -51,6 +51,8 @@ a fresh private certificate would have.
    - slug `noadmin-exe` for the no-admin build of `Upkeep.exe`, packed as
      `Upkeep-NoAdmin.exe` in `Upkeep-NoAdmin.zip`
    - slug `installer` for `Upkeep-Setup.exe`
+
+   `UpkeepMonitor.exe`, added in 1.10.0, has no signing step yet.
 3. **Add repository variables** (Settings → Secrets and variables → Actions →
    Variables):
    - `SIGNPATH_ORGANIZATION_ID`

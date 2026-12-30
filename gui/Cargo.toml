@@ -1,3 +1,9 @@
+[workspace]
+members = ["monitor"]
+
+[workspace.package]
+version = "1.10.0"
+
 [package]
 # NOTE: the package/lib name deliberately avoids the substrings "update",
 # "install", "setup", "patch" etc. Windows' UAC "installer detection"
@@ -9,7 +15,7 @@
 # via the [[bin]] section and always carries the requireAdministrator
 # manifest from build.rs, so it is unaffected either way.
 name = "dashboard_core"
-version = "1.9.15"
+version.workspace = true
 edition = "2021"
 description = "Upkeep - update everything, set up anything. GUI wrapper for SystemUpdate_Topgrade.bat"
 build = "build.rs"

@@ -151,6 +151,10 @@ try {
         if (-not (Test-Path -LiteralPath $shipped)) { throw 'The release zip has no Upkeep exe.' }
         # Keep working when the exe was renamed.
         if ((Split-Path $Exe -Leaf) -ne (Split-Path $shipped -Leaf)) { Rename-Item -LiteralPath $shipped -NewName (Split-Path $Exe -Leaf) }
+        # It runs from this folder; Upkeep starts it again when it opens. The
+        # installer does this itself.
+        $monitor = Join-Path $Root 'UpkeepMonitor.exe'
+        if (Test-Path -LiteralPath $monitor) { Start-Process -FilePath $monitor -ArgumentList '--quit' -Wait }
         Install-UpkeepFiles -From $from -To $Root -Backup (Join-Path $Staging 'backup')
     }
     Write-Log 'Done.'

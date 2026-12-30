@@ -30,13 +30,39 @@ vale entender:
   confortável com isso antes de usar esses recursos.
 - **Instala automaticamente as ferramentas** de que depende: Chocolatey,
   topgrade e o módulo do PowerShell `PSWindowsUpdate`.
-- **Launchers de jogos abertos pelo Upkeep herdam privilégios de
-  administrador** durante a sessão, assim como os jogos abertos a partir
-  deles. Se isso importa para você, abra os launchers você mesmo em vez de
-  usar a etapa de launchers.
+- **Os launchers de jogos são abertos sem privilégios de administrador**, por
+  uma tarefa agendada. Se o Windows recusar essa tarefa, eles abrem como
+  administrador durante a sessão, assim como os jogos abertos a partir deles;
+  o log avisa.
+
+## Monitor de atualizações (1.10.0)
+
+Ative **Avisar quando houver atualizações** na página Atualizar ou no menu da
+engrenagem. Um programa pequeno, `UpkeepMonitor.exe`, passa a abrir quando você
+entra no Windows e mostra um ícone ao lado do relógio. A cada 6 horas ele
+procura:
+
+- atualizações de apps no winget, sem os apps fixados ou ignorados;
+- atualizações do Windows encontradas na última busca do próprio Windows;
+- uma versão nova do Upkeep no GitHub.
+
+Ele mostra uma notificação para cada versão nova, e o ícone fica com um ponto
+laranja enquanto houver atualizações pendentes. Roda sem privilégios de
+administrador e nunca instala nada; clicar na notificação abre o Upkeep. Ele
+não verifica durante uma atualização nem com a economia de bateria ligada.
+
+Vem desligado. Para desligar de novo, use a mesma opção ou clique no ícone com
+o botão direito. Para mudar o intervalo, altere `Hours` em
+`%LOCALAPPDATA%\Upkeep\monitor.json`.
 
 ## Padrões que você pode querer mudar
 
+- **Atualizações bloqueadas por um programa aberto terminam na próxima
+  inicialização (1.10.0).** O Upkeep guarda o instalador em
+  `Program Files\Upkeep\Pending`, confere o SHA-256 do winget, e a tarefa
+  agendada `Upkeep Pending Installs` o executa como SYSTEM quando o Windows
+  inicia. A tarefa se remove ao terminar. Para cancelar, exclua-a no Agendador
+  de Tarefas. Só vale para apps instalados para todos os usuários.
 - **Atualização completa por padrão (1.7.0).** Windows Update, Microsoft Store,
   Steam, ferramentas de desenvolvimento e outros atualizadores compatíveis já
   começam selecionados junto dos apps WinGet. Verifique os apps e use

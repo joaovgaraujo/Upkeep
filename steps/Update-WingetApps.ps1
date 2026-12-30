@@ -68,6 +68,7 @@
 .NOTES
     Exit codes: 0 = pending packages were updated; 2 = winget is absent;
     3 = everything that could be updated was, the rest needs a manual update;
+    4 = the same, and the rest is installed when Windows next starts;
     1 = inventory/upgrade failed or packages remain pending after retries.
 #>
 [CmdletBinding()]
@@ -118,6 +119,7 @@ if ($selectionMode) {
 
 . (Join-Path $PSScriptRoot 'Deelevate.ps1')
 . (Join-Path $PSScriptRoot 'InUse.ps1')
+. (Join-Path $PSScriptRoot 'Pending.ps1')
 
 # winget lives in the per-user WindowsApps folder, which can be missing from
 # the saved user PATH (seen 2026-11-28) while winget itself is fine.
@@ -237,6 +239,17 @@ function Get-PendingUpgrades {
             Write-Host "[winget] $key : skipped - $($script:launcherUpdatesItself[$key])"
         }
     }
+    # Epic's new launcher (0.x, installed per account, updates itself) and the
+    # legacy one (1.3.x) share a name, so winget offers the legacy one as an
+    # update. Its own description calls that a false positive (2026-12).
+    $epic = $result['EpicGames.EpicGamesLauncher']
+    if ($epic -and $epic.Current -match '^0\.') {
+        $result.Remove($epic.Id)
+        if (-not $InventoryOnly -and -not $script:launcherNoted.ContainsKey($epic.Id)) {
+            $script:launcherNoted[$epic.Id] = $true
+            Write-Host "[winget] $($epic.Id) : skipped - Epic's new launcher ($($epic.Current)) updates itself; winget only has the older one ($($epic.Available))."
+        }
+    }
     foreach ($key in @($result.Keys)) {
         if ($ignoredIds -contains $key -or ($selectionMode -and $selectedIds -notcontains $key)) { $result.Remove($key); continue }
         $installed = Get-NameVersion -Name $result[$key].Name
@@ -271,6 +284,31 @@ function Get-NameVersion {
     $m = [regex]::Match("$Name", '(?i)(?:^|\s)v?(\d+(\.\d+){1,3})\b')
     if (-not $m.Success) { return $null }
     ConvertTo-LooseVersion $m.Groups[1].Value
+}
+# winget does not take two listings at once well, and UpkeepMonitor.exe also
+# lists (steps\Check-Updates.ps1). Whoever comes second waits; after 90 seconds
+# it goes ahead anyway.
+function Invoke-OneListing {
+    param([scriptblock]$Script)
+    $mutex = $null; $held = $false
+    $until = (Get-Date).AddSeconds(90)
+    while (-not $held -and (Get-Date) -lt $until) {
+        try {
+            if (-not $mutex) { $mutex = New-Object System.Threading.Mutex($false, 'Local\Upkeep.WingetListing') }
+            $held = $mutex.WaitOne(1000)
+        } catch [System.Threading.AbandonedMutexException] { $held = $true }
+        catch {
+            # Made by an elevated Upkeep: it can't be opened from here until
+            # that one is done with it.
+            if ($_.Exception.GetBaseException() -is [System.Threading.AbandonedMutexException]) { $held = $true }
+            else { Start-Sleep -Milliseconds 500 }
+        }
+    }
+    try { & $Script }
+    finally {
+        if ($held) { $mutex.ReleaseMutex() }
+        if ($mutex) { $mutex.Dispose() }
+    }
 }
 $script:versionGuarded = @{}
 $script:launcherUpdatesItself = @{
@@ -323,7 +361,7 @@ $wingetReplaced = $false
 
 if ($InventoryOnly) {
     [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
-    try { ConvertTo-Json -InputObject @((Get-PendingUpgrades).Values | Sort-Object Name) -Compress }
+    try { ConvertTo-Json -InputObject @((Invoke-OneListing { Get-PendingUpgrades }).Values | Sort-Object Name) -Compress }
     catch { Write-Output $_.Exception.Message; exit 1 }
     exit 0
 }
@@ -471,7 +509,12 @@ function Invoke-WingetUpgrade {
             --accept-source-agreements --accept-package-agreements @Extra 2>&1 | Out-String
         $code = $LASTEXITCODE
     } finally {
-        if ($restart -and $restart.Path -and (Test-Path -LiteralPath $restart.Path)) {
+        # As the normal user: games started from an elevated Epic launcher
+        # would run as administrator too.
+        $launchers = Join-Path $PSScriptRoot 'Start-Launchers.ps1'
+        if ($restart -and $Id -eq 'EpicGames.EpicGamesLauncher' -and (Test-Path -LiteralPath $launchers)) {
+            & $launchers -Only Epic -SettleSec 1
+        } elseif ($restart -and $restart.Path -and (Test-Path -LiteralPath $restart.Path)) {
             Start-Process -FilePath $restart.Path -ArgumentList $restart.Arguments -ErrorAction SilentlyContinue
         }
     }
@@ -885,8 +928,11 @@ function Save-WingetOwned {
 # id -> why winget can't update it here, and what to do instead.
 $manual = [ordered]@{}
 function Add-ManualUpdate {
-    param([string]$Id, [string]$Reason, [string]$Fix)
+    param([string]$Id, [string]$Reason, [string]$Fix,
+        # Installs once the program is closed: the monitor keeps counting it.
+        [switch]$InUse)
     $manual[$Id] = [pscustomobject]@{
+        InUse = [bool]$InUse
         Source = 'winget'; Id = $Id; Name = $before[$Id].Name
         Current = $before[$Id].Current; Available = $before[$Id].Available
         Reason = $Reason; Fix = $Fix
@@ -911,17 +957,31 @@ function Add-KnownBlock {
     if ($locked) {
         $users = @(Get-FolderProcesses -Folder (Split-Path $locked))
         if ($users.Count) {
-            Add-ManualUpdate -Id $Id -Reason "it is in use by $(Format-ProcessCounts $users)" `
+            Add-ManualUpdate -InUse -Id $Id -Reason "it is in use by $(Format-ProcessCounts $users)" `
                 -Fix "Close the programs that started it (for uv: MCP servers and notebooks), then run: winget upgrade --id $Id -e"
             return $true
         }
     }
     # OBS's installer: 5 = OBS is running, 6 = another program has its virtual
     # camera or capture files open (mp-installer.nsi in obsproject/bouf).
-    if ($Id -eq 'OBSProject.OBSStudio' -and $ExitCode -eq -1978335226 -and $Output -match '(?m):\s*([56])\s*$') {
+    if ($Id -eq 'OBSProject.OBSStudio' -and $ExitCode -in -1978335226, -1978334959 -and $Output -match '(?m):\s*([56])\s*$') {
         $why = if ($Matches[1] -eq '5') { 'OBS is running' } else { "another program is using OBS's virtual camera or capture files" }
-        Add-ManualUpdate -Id $Id -Reason $why `
-            -Fix "Close OBS, and apps that use a camera or that OBS records (browsers, Discord, games), then run: winget upgrade --id $Id -e"
+        $close = 'OBS, and apps that use a camera or that OBS records (browsers, Discord, games)'
+        # NVIDIA Broadcast kept it open on 2026-12-30: name the program.
+        $users = @(if ($Matches[1] -eq '6') { Get-ModuleUsers 'obs-virtualcam-module64.dll', 'obs-virtualcam-module32.dll', 'graphics-hook64.dll', 'graphics-hook32.dll' })
+        if ($users.Count) {
+            $close = Format-ProcessCounts $users
+            $why += ": $close"
+        }
+        Add-ManualUpdate -InUse -Id $Id -Reason $why `
+            -Fix "Close $close, then run: winget upgrade --id $Id -e"
+        return $true
+    }
+    # 0x8A150101, 0x8A150103, 0x8A150111: the package's own list of exit codes
+    # says the app, or a file of it, is in use (OBS, 2026-12-30).
+    if ($ExitCode -in -1978334975, -1978334973, -1978334959) {
+        Add-ManualUpdate -InUse -Id $Id -Reason 'the app, or a program using its files, is open' `
+            -Fix "Close it, also from the system tray, then run: winget upgrade --id $Id -e"
         return $true
     }
     $false
@@ -956,8 +1016,9 @@ if ($RetryFailed) {
     $retryIds = @((Get-Content -LiteralPath $retryPath -Raw | ConvertFrom-Json))
     if (-not $retryIds.Count) { Write-Host 'No failed apps to retry.'; exit 0 }
 }
+Show-PendingResult
 Write-Host '[winget] Checking for pending upgrades...'
-$before = Get-PendingUpgrades
+$before = Invoke-OneListing { Get-PendingUpgrades }
 # Everything winget tracks on this PC, not only what has an update now.
 # steps\Protect-InUsePackages.ps1 reads it before topgrade: Chocolatey leaves
 # those apps to winget, and topgrade skips steps that replace a binary winget
@@ -1199,7 +1260,7 @@ foreach ($id in $stuck) {
 
     if ($attempt.PSObject.Properties['InUse']) {
         $b = $attempt.InUse
-        Add-ManualUpdate -Id $id -Reason "$($b.Name) is in use by $($b.List)" `
+        Add-ManualUpdate -InUse -Id $id -Reason "$($b.Name) is in use by $($b.List)" `
             -Fix "Close Git Bash, terminals and tools running from $($b.Folder) (Claude Code sessions start bash.exe), then run: winget upgrade --id $id -e"
         continue
     }
@@ -1419,6 +1480,16 @@ if ($noopNext.Count -gt 0) {
 $manualLeft = @($remaining.Keys | Where-Object { $manual.Contains($_) })
 $failedLeft = @($remaining.Keys | Where-Object { -not $manual.Contains($_) })
 ConvertTo-Json -InputObject @($failedLeft) | Set-Content -LiteralPath $retryPath -Encoding UTF8
+# Blocked only by a program that is open: install it at the next start.
+$atStart = @()
+foreach ($id in $manualLeft) {
+    $m = $manual[$id]
+    if (-not $m.InUse -or -not (Add-PendingInstall -Id $id -Name $m.Name -Current $m.Current -Available $m.Available)) { continue }
+    $m | Add-Member -NotePropertyName AtStart -NotePropertyValue $true
+    $m.Fix = "Nothing to do: Upkeep installs it when Windows next starts. To update now: $($m.Fix)"
+    $atStart += $id
+    Write-Host "[winget]   $id : saved - it is installed when Windows next starts."
+}
 if ($manualLeft.Count -gt 0) {
     ConvertTo-Json -InputObject @($manualLeft | ForEach-Object { $manual[$_] }) -Depth 3 |
         Set-Content -LiteralPath $manualPath -Encoding UTF8
@@ -1431,6 +1502,10 @@ if ($failedLeft.Count -gt 0) {
     exit 1
 }
 if ($manualLeft.Count -gt 0) {
+    if ($atStart.Count -eq $manualLeft.Count) {
+        Write-Host "[result] WinGet: $updatedCount updated; $($atStart.Count) will be installed when Windows next starts."
+        exit 4
+    }
     Write-Host "[result] WinGet: $updatedCount updated; $($manualLeft.Count) need a manual update (listed at the end of the run)."
     exit 3
 }

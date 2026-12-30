@@ -274,6 +274,8 @@ pub struct DashboardApp {
 
     last_error: Option<String>,
     startup_error: Option<String>,
+    /// The notification area icon (`crate::monitor`) starts with Windows.
+    monitor_on: bool,
 }
 
 impl DashboardApp {
@@ -287,6 +289,8 @@ impl DashboardApp {
             if let Some(code) = crate::capture::Capture::theme() {
                 theme::set_choice(&cc.egui_ctx, theme::ThemeChoice::from_code(&code));
             }
+        } else {
+            crate::monitor::resume(&app.settings.language);
         }
         app
     }
@@ -306,6 +310,9 @@ impl DashboardApp {
             let _ = settings::save_settings(r, &settings);
         }
 
+        if let Some(bat) = &bat_path {
+            pins::restore_saved(bat);
+        }
         let pins = bat_path
             .as_ref()
             .and_then(|p| std::fs::read_to_string(p).ok())
@@ -466,6 +473,7 @@ impl DashboardApp {
             engine_finished: None,
             last_error: None,
             startup_error,
+            monitor_on: crate::monitor::is_on(),
         }
     }
 
@@ -481,6 +489,27 @@ impl DashboardApp {
         }
         if let Some(root) = &self.root {
             let _ = settings::save_settings(root, &self.settings);
+        }
+        crate::monitor::language_changed(preference);
+    }
+
+    fn draw_monitor_switch(&mut self, ui: &mut egui::Ui) {
+        // Not there in a source checkout before it is built.
+        if crate::monitor::program().is_none() {
+            return;
+        }
+        let t = self.tr();
+        let mut on = self.monitor_on;
+        if ui
+            .checkbox(&mut on, t.monitor_label)
+            .on_hover_text(t.monitor_hint)
+            .changed()
+            && self.capture.is_none()
+        {
+            match crate::monitor::set(on, &self.settings.language) {
+                Ok(()) => self.monitor_on = on,
+                Err(e) => self.push_error(format!("Update monitor: {e}")),
+            }
         }
     }
 
@@ -558,7 +587,7 @@ impl DashboardApp {
                     // treating it as "a summary was received" would corrupt
                     // the end-of-run finalization/status-label logic below.
                     if !summary.is_empty() {
-                        self.summary = Some(summary);
+                        self.summary = Some(*summary);
                         // Real summary = the run's work is done; only the
                         // bat's trailing countdown remains.
                         self.progress = self.progress.max(99.0);
@@ -585,14 +614,20 @@ impl DashboardApp {
                     }
                     self.finalize_categories();
                     self.send_toast();
+                    crate::monitor::check_again();
                 }
                 AppEvent::RebootStatus(flags) => {
                     self.reboot = flags;
                 }
-                AppEvent::DriverList(list) => {
-                    self.drivers = list;
+                AppEvent::DriverList(result) => {
                     self.drivers_loading = false;
-                    self.drivers_error = None;
+                    match result {
+                        Ok(list) => {
+                            self.drivers = list;
+                            self.drivers_error = None;
+                        }
+                        Err(e) => self.drivers_error = Some(e),
+                    }
                 }
                 AppEvent::SelfUpdateReady(Ok(ready)) => self.self_update_ready = Some(ready),
                 AppEvent::SelfUpdateReady(Err(error)) => {
@@ -745,6 +780,11 @@ impl DashboardApp {
                     &summary.topgrade,
                     &summary.ea_app,
                     &summary.jdownloader,
+                    &summary.ai_clis,
+                    &summary.agent_skills,
+                    &summary.ghub,
+                    &summary.rustdesk,
+                    &summary.nvidia,
                 ]
                 .into_iter()
                 .flatten()
@@ -926,6 +966,10 @@ impl DashboardApp {
     }
 
     fn start_run(&mut self, ctx: &egui::Context, confirmed: bool) {
+        // The window closes after the last screenshot and would end the run.
+        if self.capture.is_some() {
+            return;
+        }
         if self.self_updating {
             self.push_error("Upkeep is updating itself. Run the updates when it opens again.");
             return;
@@ -1022,7 +1066,9 @@ impl DashboardApp {
                     && !self.cat_feature_update
                     && !self.cat_store
                     && !self.cat_steam
-                    && !self.cat_nvidia,
+                    && !self.cat_nvidia
+                    // The short path only runs winget, not the switch.
+                    && !self.ai_cli_tools.iter().any(|tool| tool.switch_pending()),
                 install_nvidia: self.cat_nvidia,
                 skip_other_apps: !self.run_other_apps,
                 selected_ids: self.selected_update_ids.take(),
@@ -1196,19 +1242,15 @@ impl DashboardApp {
         let lang = self.lang;
         let timeout = Duration::from_secs(self.settings.driver_query_timeout_sec.max(1));
         std::thread::spawn(move || {
-            let event = match drivers::run_pnputil(timeout) {
-                Ok(text) => AppEvent::DriverList(drivers::parse_pnputil_output(&text)),
+            let result = match drivers::run_pnputil(timeout) {
+                Ok(text) => Ok(drivers::parse_pnputil_output(&text)),
                 Err(drivers::PnpUtilError::TimedOut) => {
-                    AppEvent::Error(i18n::tr(lang).drivers_query_timeout.to_string())
+                    Err(i18n::tr(lang).drivers_query_timeout.to_string())
                 }
-                Err(drivers::PnpUtilError::Failed(code)) => {
-                    AppEvent::Error(i18n::pnputil_failed(lang, code))
-                }
-                Err(drivers::PnpUtilError::Io(e)) => {
-                    AppEvent::Error(format!("Failed to run pnputil: {e}"))
-                }
+                Err(drivers::PnpUtilError::Failed(code)) => Err(i18n::pnputil_failed(lang, code)),
+                Err(drivers::PnpUtilError::Io(e)) => Err(format!("Failed to run pnputil: {e}")),
             };
-            let _ = tx.send(event);
+            let _ = tx.send(AppEvent::DriverList(result));
             ctx.request_repaint();
         });
     }
@@ -1280,6 +1322,7 @@ impl DashboardApp {
         if let Some(bat) = &self.bat_path {
             match pins::write_pins(bat, &self.pins) {
                 Ok(()) => {
+                    pins::save_copy(&self.pins);
                     self.pin_save_msg = Some(t.pins_saved_msg.to_string());
                     self.pin_error = None;
                 }
@@ -2009,6 +2052,8 @@ impl DashboardApp {
                                             }
                                         }
                                     });
+                                ui.separator();
+                                self.draw_monitor_switch(ui);
                             });
                     })
                     .response
@@ -2846,6 +2891,7 @@ impl DashboardApp {
                                     .clicked();
                             });
                         });
+                        self.draw_monitor_switch(ui);
                         if clicked {
                             self.update_plan = Some(crate::updates::UpdatePlan {
                                 windows: self.cat_windows_update,
@@ -3682,12 +3728,17 @@ impl DashboardApp {
                     Some(summary) => {
                         let rows: Vec<(&str, &Option<String>)> = vec![
                             ("winget", &summary.winget),
+                            ("AI CLIs", &summary.ai_clis),
+                            ("Agent skills", &summary.agent_skills),
                             ("topgrade", &summary.topgrade),
                             (t.cat_windows_update, &summary.windows_update),
                             (t.cat_feature_update, &summary.feature_update),
                             (t.summary_row_store, &summary.store),
                             (t.summary_row_steam, &summary.steam),
                             ("JDownloader", &summary.jdownloader),
+                            ("G HUB", &summary.ghub),
+                            ("RustDesk", &summary.rustdesk),
+                            ("NVIDIA", &summary.nvidia),
                             ("EA app", &summary.ea_app),
                         ];
                         egui::Grid::new("summary_grid")
@@ -5676,12 +5727,17 @@ impl DashboardApp {
 /// run showed a green chip and a red Summary row at the same time.
 fn summary_value_is_ok(v: &str) -> bool {
     let v = v.trim().to_lowercase();
-    v == "ok" || v.starts_with("ok ") || v.starts_with("ok-") || v == "reinstalled"
+    v == "ok"
+        || v.starts_with("ok ")
+        || v.starts_with("ok-")
+        || matches!(v.as_str(), "reinstalled" | "checked")
 }
 
 /// Values meaning "this step didn't run", as opposed to succeeded or failed.
 fn summary_value_is_skipped(v: &str) -> bool {
-    matches!(v.trim().to_lowercase().as_str(), "skipped" | "n/a")
+    // The engine adds the reason: "skipped - topgrade unavailable, ...".
+    let v = v.trim().to_lowercase();
+    v.starts_with("skipped") || matches!(v.as_str(), "n/a" | "not installed")
 }
 
 /// Neither a failure: `benign` in the old `finalize_categories` sense.
@@ -6430,5 +6486,25 @@ mod tests {
             assert!(app.selected_update_ids.is_none());
         }
         assert!(app.update_plan.is_none());
+    }
+}
+
+#[cfg(test)]
+mod summary_value_tests {
+    use super::*;
+
+    #[test]
+    fn a_step_that_had_nothing_to_do_is_not_an_error() {
+        for v in [
+            "ok - restart to finish",
+            "checked",
+            "not installed",
+            "skipped - topgrade unavailable, see [warn] above",
+            "n/a",
+        ] {
+            assert!(summary_value_is_benign(v), "{v}");
+        }
+        assert!(!summary_value_is_benign("error - see log, exit 1"));
+        assert!(!summary_value_is_benign("error"));
     }
 }

@@ -47,7 +47,9 @@ function Invoke-StreamedProcess {
         # Lines matching this (group 1 = a name) are counted, not shown, and
         # end up in one line: CollapseText with {0} = count, {1} = the names.
         [string]$CollapsePattern,
-        [string]$CollapseText
+        [string]$CollapseText,
+        # Collects every line, for a caller that looks for a known failure.
+        [System.Collections.Generic.List[string]]$Capture
     )
 
     $psi = New-Object Diagnostics.ProcessStartInfo
@@ -91,6 +93,7 @@ function Invoke-StreamedProcess {
             if ($null -eq $line) {
                 $pipe.Done = $true
             } else {
+                if ($null -ne $Capture) { $Capture.Add($line) }
                 if ($CollapsePattern -and $line -match $CollapsePattern) { $collapsed.Add($Matches[1]) }
                 else { Write-StepLine $line $LogFile }
                 $lastOutput = Get-Date

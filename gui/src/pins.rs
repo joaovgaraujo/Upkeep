@@ -176,6 +176,52 @@ pub fn write_pins(bat_path: &Path, pins: &[PinEntry]) -> Result<(), String> {
     Ok(())
 }
 
+/// The list as the user last saved it. The engine file it lives in is replaced
+/// by every Upkeep update, which used to undo the user's changes and pin
+/// Adobe Reader again.
+fn saved_path() -> Option<std::path::PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    std::env::var_os("LOCALAPPDATA").map(|d| Path::new(&d).join("Upkeep").join("pins.txt"))
+}
+
+fn to_text(pins: &[PinEntry]) -> String {
+    pins.iter()
+        .map(|p| match p.manager {
+            Manager::Winget => format!("winget pin add --id {}\r\n", p.id),
+            Manager::Choco => format!("choco pin add -n={}\r\n", p.id),
+        })
+        .collect()
+}
+
+pub fn save_copy(pins: &[PinEntry]) {
+    if let Some(path) = saved_path() {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(path, to_text(pins));
+    }
+}
+
+/// Puts the saved list back after an Upkeep update replaced the engine file.
+pub fn restore_saved(bat_path: &Path) {
+    let saved = saved_path().and_then(|p| std::fs::read_to_string(p).ok());
+    if let Some(saved) = saved {
+        restore(bat_path, &saved);
+    }
+}
+
+fn restore(bat_path: &Path, saved: &str) {
+    let saved = parse_pins(saved);
+    let Ok(bat) = std::fs::read_to_string(bat_path) else {
+        return;
+    };
+    if parse_pins(&bat) != saved {
+        let _ = write_pins(bat_path, &saved);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,6 +308,29 @@ where choco >nul 2>&1 && (
         }];
         let result = validate_pin_id("adobereader", Manager::Choco, &existing);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn saved_list_survives_a_replaced_engine_file() {
+        let bat = std::env::temp_dir().join("upkeep_pins_restore_test.bat");
+        std::fs::write(
+            &bat,
+            "echo [pins] x\r\n    winget pin add --id Adobe.Reader\r\nrem -- Next step --\r\necho y\r\n",
+        )
+        .unwrap();
+        let mine = vec![PinEntry {
+            id: "My.App".into(),
+            manager: Manager::Winget,
+        }];
+        restore(&bat, &to_text(&mine));
+        let text = std::fs::read_to_string(&bat).unwrap();
+        assert_eq!(parse_pins(&text), mine);
+        assert!(text.contains("echo y"));
+        // An emptied list stays empty.
+        restore(&bat, "");
+        assert!(parse_pins(&std::fs::read_to_string(&bat).unwrap()).is_empty());
+        let _ = std::fs::remove_file(&bat);
+        let _ = std::fs::remove_file(format!("{}.bak", bat.display()));
     }
 
     #[test]

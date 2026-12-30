@@ -2,10 +2,10 @@ BeforeAll {
     $repoRoot = Split-Path $PSScriptRoot -Parent
     $windowsPowerShell = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
     function Invoke-FakeWinget {
-        param([ValidateSet('inventory-error','bulk-error','pending','recovered','current','localized','retry','selected','ignored','empty-selection','inventory','nonadmin','nonadmin-timeout','tight','unknown-installed','portable-lost','tech-mismatch','edge','winget-itself','git-in-use','success-pending','noop-known','battlenet','restart-pending','parallel','busy','prefetch','prefetch-stuck','tight-source','download-403','pwsh-msix','hash-mismatch','obs-in-use','nonadmin-locked','nonadmin-denied','nonadmin-portable','nonadmin-portable-timeout')][string]$Scenario)
+        param([ValidateSet('inventory-error','bulk-error','pending','recovered','current','localized','retry','selected','ignored','empty-selection','inventory','nonadmin','nonadmin-timeout','tight','unknown-installed','portable-lost','tech-mismatch','edge','winget-itself','git-in-use','success-pending','noop-known','battlenet','restart-pending','parallel','busy','prefetch','prefetch-stuck','tight-source','download-403','pwsh-msix','hash-mismatch','obs-in-use','obs-in-use-2','app-in-use','epic-new','nonadmin-locked','nonadmin-denied','nonadmin-portable','nonadmin-portable-timeout')][string]$Scenario)
         $case = Join-Path $TestDrive ([guid]::NewGuid().ToString())
         New-Item $case -ItemType Directory | Out-Null
-        Copy-Item "$repoRoot\steps\Update-WingetApps.ps1", "$repoRoot\steps\Deelevate.ps1", "$repoRoot\steps\InUse.ps1" $case
+        Copy-Item "$repoRoot\steps\Update-WingetApps.ps1", "$repoRoot\steps\Deelevate.ps1", "$repoRoot\steps\InUse.ps1", "$repoRoot\steps\Pending.ps1", "$repoRoot\steps\Install-Pending.ps1" $case
         if ($Scenario -like 'nonadmin*') {
             Add-Content "$case\Deelevate.ps1" @'
 function Test-Elevated { $true }
@@ -75,6 +75,8 @@ function winget {
     if ($args -contains '--id' -and 'SCENARIO' -eq 'download-403') { $global:LASTEXITCODE = -2145844845; 'Download request status is not success.'; '0x80190193 : Forbidden (403).'; return }
     if ($args -contains '--id' -and 'SCENARIO' -eq 'hash-mismatch') { $global:LASTEXITCODE = -1978335215; 'Installer hash does not match; this cannot be overridden when running as admin'; return }
     if ($args -contains '--id' -and 'SCENARIO' -eq 'obs-in-use') { $global:LASTEXITCODE = -1978335226; 'Installer failed with exit code: 6'; return }
+    if ($args -contains '--id' -and 'SCENARIO' -eq 'obs-in-use-2') { $global:LASTEXITCODE = -1978334959; 'Installer failed with exit code: 6'; return }
+    if ($args -contains '--id' -and 'SCENARIO' -eq 'app-in-use') { $global:LASTEXITCODE = -1978334959; 'localized text'; return }
     if ($args -contains '--id' -and 'SCENARIO' -eq 'pwsh-msix') { $global:LASTEXITCODE = -1978335212; 'No installed package found matching input criteria.'; return }
     if ($args -contains '--id' -and 'SCENARIO' -eq 'tech-mismatch') { $global:LASTEXITCODE = -1978335090; 'The install technology of the newer version specified is different from the current version installed.'; return }
     # App Installer upgrades fine, but winget keeps listing the old version.
@@ -122,7 +124,8 @@ function winget {
     if ('SCENARIO' -eq 'edge') { '{0,-20}{1,-35}{2,-15}{3,-15}winget' -f 'Microsoft Edge','Microsoft.Edge','154.0.1','154.0.2'; ''; return }
     if ('SCENARIO' -eq 'battlenet') { '{0,-20}{1,-35}{2,-15}{3,-15}winget' -f 'Battle.net','Blizzard.BattleNet','Unknown','2.0.0.4232'; ''; return }
     if ('SCENARIO' -eq 'pwsh-msix') { '{0,-20}{1,-35}{2,-15}{3,-15}winget' -f 'PowerShell','Microsoft.PowerShell','7.6.10.0','7.7.0.0'; ''; return }
-    if ('SCENARIO' -eq 'obs-in-use') { '{0,-20}{1,-35}{2,-15}{3,-15}winget' -f 'OBS Studio','OBSProject.OBSStudio','33.0.1','33.0.3'; ''; return }
+    if ('SCENARIO' -eq 'epic-new') { '{0,-20}{1,-35}{2,-15}{3,-15}winget' -f 'Epic Games Launcher','EpicGames.EpicGamesLauncher','0.139.0','1.3.210.0'; ''; return }
+    if ('SCENARIO' -like 'obs-in-use*') { '{0,-20}{1,-35}{2,-15}{3,-15}winget' -f 'OBS Studio','OBSProject.OBSStudio','33.0.1','33.0.3'; ''; return }
     if ('SCENARIO' -eq 'git-in-use') { '{0,-20}{1,-35}{2,-15}{3,-15}winget' -f 'Git','Git.Git','2.56.0','2.56.0.3'; ''; return }
     '{0,-20}{1,-35}{2,-15}{3,-15}winget' -f 'Fixture','Fixture.App','1','2'
     if ('SCENARIO' -in @('retry','selected','ignored','empty-selection','inventory','parallel','busy','prefetch','prefetch-stuck')) { '{0,-20}{1,-35}{2,-15}{3,-15}winget' -f 'Other','Fixture.Other','1','2' }
@@ -445,6 +448,31 @@ Describe 'PowerShell 7.7 and broken download links' {
         $r.Code | Should -Be 3
         $r.Manual[0].Reason | Should -Match 'virtual camera'
         $r.Output | Should -Not -Match '\[error\]'
+    }
+    It 'says the same with the exit code newer packages give (2026-12-30)' {
+        $r = Invoke-FakeWinget obs-in-use-2
+        $r.Code | Should -Be 3
+        $r.Manual[0].Reason | Should -Match 'virtual camera'
+        $r.Manual[0].InUse | Should -BeTrue
+        $r.Output | Should -Not -Match '\[error\]'
+    }
+    It 'does not offer the legacy Epic launcher as an update of the new one' {
+        $r = Invoke-FakeWinget epic-new
+        $r.Code | Should -Be 0
+        $r.Manual.Count | Should -Be 0
+        $r.Calls | Should -Not -Match '--id EpicGames'
+        $r.Output | Should -Match "Epic's new launcher \(0\.139\.0\) updates itself"
+    }
+    It 'names the programs that have a DLL loaded' {
+        . "$repoRoot\steps\InUse.ps1"
+        @(Get-ModuleUsers 'kernel32.dll').Count | Should -BeGreaterThan 0
+        @(Get-ModuleUsers 'no-such-module-upkeep.dll').Count | Should -Be 0
+    }
+    It 'lists any app winget reports as in use, in any language' {
+        $r = Invoke-FakeWinget app-in-use
+        $r.Code | Should -Be 3
+        $r.Manual[0].Reason | Should -Match 'is open'
+        $r.Manual[0].Fix | Should -Match 'winget upgrade --id Fixture.App -e'
     }
     It 'lists a portable app that is running, with the programs using it' {
         $r = Invoke-FakeWinget nonadmin-locked
